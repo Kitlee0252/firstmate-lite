@@ -116,6 +116,38 @@ class Pretool(GuardBase):
             self.denied(self.bash(cmd + f' >> "{self.proj}/a b.md"'), "project clone")
         self.denied(self.bash('echo ">> harmless" > "state"/session.lock'), "protected supervisor record")
 
+    def test_quoted_heredoc_body_is_not_scanned_as_shell_redirect(self):
+        self.lock(os.getpid())
+        # Real reported case: comparison `>` inside a quoted heredoc while cwd is in a project clone
+        for opener in ("<<'EOF'", '<<"EOF"', "<<-'EOF'"):
+            body = "\twhile j > 0:\n\t\tj -= 1\n\tEOF" if "-" in opener else "while j > 0:\n    j -= 1\nEOF"
+            cmd = f"cd {self.proj} && python3 - {opener}\n# don't trip quotes\n{body}"
+            with self.subTest(opener=opener):
+                self.allowed(self.bash(cmd))
+        # Real redirect on the heredoc header line or after the closing delimiter is still refused
+        self.denied(self.bash(f"cat <<'EOF' > {self.proj}/a.py\nhello\nEOF"), "project clone")
+        self.denied(self.bash(f"python3 - <<'EOF'\nwhile j > 0:\n    pass\nEOF\necho x > {self.proj}/a.py"), "project clone")
+        # Unquoted heredoc body is still checked
+        self.denied(self.bash(f"cat <<EOF\n$(echo x > {self.proj}/a.py)\nEOF"), "project clone")
+        # Fake heredoc marker inside quotes, comments, or unclosed heredoc cannot hide a real redirect
+        self.denied(self.bash(f'echo "fake <<\'EOF\'"\necho x > {self.proj}/a.py\nEOF'), "project clone")
+        self.denied(self.bash(f"echo hi # <<'EOF'\necho x > {self.proj}/a.py\nEOF"), "project clone")
+        self.denied(self.bash(f"python3 - <<'EOF'\necho x > {self.proj}/a.py"), "project clone")
+        self.denied(self.bash(f"echo ${{x#<<'EOF' }}\necho x > {self.proj}/a.py\nEOF"), "project clone")
+        # A backslash-newline continues the heredoc header line, so the body starts only after it
+        self.denied(self.bash(f"cat <<'EOF' \\\n> {self.proj}/a.py\nhello\nEOF"), "project clone")
+        self.denied(self.bash(f"cat <<'EOF' |\\\ncat > {self.proj}/a.py\nhello\nEOF"), "project clone")
+
+    def test_quoted_heredoc_body_run_by_a_shell_is_still_checked(self):
+        self.lock(os.getpid())
+        for runner in ("bash", "/bin/sh", "ssh host", "sudo zsh", "env dash -s", "cat <<'EOF' | bash -s",
+                       "bash<<'EOF'", "x=$(bash<<'EOF'", "tcsh", "$SHELL", "sudo $SHELL"):
+            opener = "" if "<<" in runner else " <<'EOF'"
+            with self.subTest(runner=runner):
+                self.denied(self.bash(f"{runner}{opener}\ngit push origin main\nEOF"), "hard rule")
+                self.denied(self.bash(f"{runner}{opener}\necho x > {self.proj}/a.py\nEOF"), "project clone")
+        self.denied(self.bash("python3 - <<'EOF'\ngit push origin main\nEOF"), "hard rule")
+
     def test_state_changing_git_and_gh_are_refused_reads_are_not(self):
         for cmd in ("git commit -am x", f"git -C {self.proj} push origin main", "git merge --ff-only fm/x", "git reset --hard",
                     "git worktree remove /x", "gh pr merge 12", "gh-axi pr create --title x", "git checkout -b y", "npm publish"):
@@ -178,6 +210,112 @@ class Pretool(GuardBase):
         self.denied(self.bash("orca worktree rm --worktree current"), "explicit")
         self.denied(self.bash(rm + " --force"), "never force")
         git("merge", "-q", "--ff-only", "feat", cwd=repo)
+        self.allowed(self.bash(rm))
+
+    def test_worktree_removal_accepts_non_mirror_remote_and_squash_merged_pr(self):
+        self.lock(os.getpid())
+        git_env = clean_env(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+        def git(*a, cwd):
+            return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True, env=git_env).stdout.strip()
+
+        repo = self.t / "repo_sq"
+        repo.mkdir()
+        git("init", "-q", "-b", "main", cwd=repo)
+        (repo / "a").write_text("1\n")
+        git("add", "a", cwd=repo)
+        git("commit", "-qm", "base", cwd=repo)
+
+        # Fake remotes: a local no-mistakes mirror and a real fork remote
+        mirror = self.t / "mirror.git"
+        git("init", "-q", "--bare", str(mirror), cwd=self.t)
+        fork = self.t / "fork.git"
+        git("init", "-q", "--bare", str(fork), cwd=self.t)
+        git("remote", "add", "no-mistakes", str(mirror), cwd=repo)
+        git("remote", "add", "fork", str(fork), cwd=repo)
+        git("remote", "add", "origin", "https://github.com/demo/repo.git", cwd=repo)
+
+        wt = self.t / "wt_sq"
+        git("worktree", "add", "-q", "-b", "feat/squash", str(wt), cwd=repo)
+        (wt / "b").write_text("feature\n")
+        git("add", "b", cwd=wt)
+        git("commit", "-qm", "feature commit", cwd=wt)
+        head_sha = git("rev-parse", "HEAD", cwd=wt)
+
+        # Squash-merge the change onto local main so HEAD is NOT an ancestor of main
+        (repo / "b").write_text("feature\n")
+        git("add", "b", cwd=repo)
+        git("commit", "-qm", "squash feature (#2)", cwd=repo)
+
+        rm = f"orca worktree rm --worktree path:{wt}"
+
+        # Pushed only to the local no-mistakes mirror does NOT count as landed
+        git("push", "-q", "no-mistakes", "feat/squash", cwd=wt)
+        stub_dir = self.t / "gh_bin"
+        stub_dir.mkdir()
+        gh_args = self.t / "gh.args"
+        gh = stub_dir / "gh"
+        gh.write_text('#!/bin/sh\n'
+                      'printf "%s\\n" "$*" > "$GH_ARGS"\n'
+                      'if [ "$GH_FAIL" = "1" ]; then echo "api error" >&2; exit 1; fi\n'
+                      'if [ "$GH_BAD_JSON" = "1" ]; then echo "not-json"; exit 0; fi\n'
+                      'printf "%s\\n" "$GH_OUT"\n')
+        gh.chmod(0o755)
+        self.env["PATH"] = f"{stub_dir}:{self.env['PATH']}"
+        self.env["GH_ARGS"] = str(gh_args)
+
+        # Unpushed with no merged PR -> refused, deny text names only real ways forward
+        self.env.update(GH_FAIL="0", GH_BAD_JSON="0", GH_OUT="[]")
+        p = self.bash(rm)
+        self.denied(p, "unlanded")
+        self.assertNotIn("captain's word", p.stderr)
+
+        # gh lookup error and malformed JSON -> fail closed
+        self.env.update(GH_FAIL="1", GH_BAD_JSON="0", GH_OUT="")
+        self.denied(self.bash(rm), "unlanded")
+        self.env.update(GH_FAIL="0", GH_BAD_JSON="1", GH_OUT="")
+        self.denied(self.bash(rm), "unlanded")
+
+        # Squash-merged PR on origin matching exact HEAD -> allowed when clean
+        self.env.update(GH_FAIL="0", GH_BAD_JSON="0", GH_OUT=json.dumps([{"headRefOid": head_sha}]))
+        self.allowed(self.bash(rm))
+        called = gh_args.read_text()
+        self.assertIn("pr list", called)
+        self.assertIn("demo/repo", called)
+        self.assertIn("--state merged", called)
+        self.assertIn("--head feat/squash", called)
+
+        # SSH origin URL is also accepted
+        git("remote", "set-url", "origin", "git@github.com:demo/repo.git", cwd=repo)
+        self.allowed(self.bash(rm))
+
+        # Dirty worktree is still refused even when PR is merged
+        (wt / "dirty").write_text("untracked\n")
+        self.denied(self.bash(rm), "uncommitted")
+        (wt / "dirty").unlink()
+
+        # Merged PR whose headRefOid is a descendant of local HEAD -> allowed
+        (wt / "c").write_text("followup\n")
+        git("add", "c", cwd=wt)
+        git("commit", "-qm", "followup", cwd=wt)
+        later_sha = git("rev-parse", "HEAD", cwd=wt)
+        # Local worktree has an extra unlanded commit after the merged PR head -> refused
+        self.denied(self.bash(rm), "unlanded")
+        # Reset worktree back to head_sha while later_sha stays in object DB and is merged PR head -> allowed
+        git("reset", "-q", "--hard", head_sha, cwd=wt)
+        self.env.update(GH_OUT=json.dumps([{"headRefOid": "0" * 40}, {"headRefOid": later_sha}]))
+        self.allowed(self.bash(rm))
+
+        # Detached HEAD cannot resolve a branch for PR lookup -> fail closed unless on a non-mirror remote
+        git("checkout", "-q", "--detach", head_sha, cwd=wt)
+        self.denied(self.bash(rm), "unlanded")
+        git("checkout", "-q", "feat/squash", cwd=wt)
+
+        # Pushed to a non-mirror remote (fork) -> allowed even if gh returns no merged PR
+        self.env.update(GH_OUT="[]")
+        self.denied(self.bash(rm), "unlanded")
+        git("push", "-q", "fork", "feat/squash", cwd=wt)
         self.allowed(self.bash(rm))
 
     def test_malformed_payload_fails_open(self):

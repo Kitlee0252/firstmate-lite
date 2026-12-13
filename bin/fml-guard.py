@@ -343,6 +343,70 @@ SHELL_QUOTED = r'''"(?:\\.|[^"\\])*"|'[^']*'|\\.'''
 # Skip quoted text and escapes before matching an operator. A real target can
 # itself include quotes, e.g. >> "some directory"/notes.
 REDIRECT = re.compile(rf"""{SHELL_QUOTED}|>>?\s*((?:{SHELL_QUOTED}|[^\s;&|<>"'\\])+)""")
+HEREDOC_TOKEN = re.compile(
+    rf"""\$\{{[^}}\n]*\}}|{SHELL_QUOTED}|(?:^|(?<=[\s;&|(]))#[^\n]*|\\\r?\n|\n|(?<!<)<<(-?)(?!<)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|<>'"\\#]+))(?=[\s;&|<>)]|$)""",
+    re.M,
+)
+
+
+SHELL_RUNNERS = {"bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ssh", "eval", "source", "."}
+
+
+def runs_shell(seg):
+    t = toks(re.sub(r"[<>()`]", " ", seg))
+    for i, w in enumerate(t):
+        if os.path.basename(w) in SHELL_RUNNERS:
+            return True
+        if w.startswith("$") and all(re.match(r"[A-Za-z_]\w*=|-", p) or os.path.basename(p) in ("sudo", "env", "exec", "command", "nohup", "xargs")
+                                     for p in t[:i]):
+            return True
+    return False
+
+
+def mask_quoted_heredocs(cmd):
+    """Blank `>` in bodies of closed quoted heredocs (<<'X' / <<"X") so data text is not read as a redirect."""
+    out, pos, search_pos, pending = [], 0, 0, []
+    while True:
+        m = HEREDOC_TOKEN.search(cmd, search_pos)
+        if not m:
+            break
+        search_pos = m.end()
+        if m.group(2) is not None or m.group(3) is not None or m.group(4) is not None:
+            delim = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else m.group(4))
+            pending.append((delim, m.group(1) == "-", m.group(4) is None))
+            continue
+        if m.group(0) != "\n" or not pending:
+            continue
+        out.append(cmd[pos:m.end()])
+        scan = m.end()
+        kept, closed = [], True
+        for delim, strip_tabs, is_quoted in pending:
+            found = False
+            while scan < len(cmd):
+                nl = cmd.find("\n", scan)
+                end = len(cmd) if nl == -1 else nl + 1
+                line = cmd[scan:end]
+                body = (line[:-1] if line.endswith("\n") else line).removesuffix("\r")
+                if strip_tabs:
+                    body = body.lstrip("\t")
+                scan = end
+                if body == delim:
+                    found = True
+                    kept.append(line)
+                    break
+                kept.append(line.replace(">", "_") if is_quoted else line)
+            if not found:
+                closed = False
+                break
+        pending.clear()
+        if closed:
+            out.extend(kept)
+            pos = scan
+            search_pos = scan
+        else:
+            pos = m.end()
+    out.append(cmd[pos:])
+    return "".join(out)
 
 
 def segments(cmd):
@@ -544,29 +608,107 @@ def brief_text(segs_tokens, cwd):
     return "\n".join(out)
 
 
+def run_cmd(cmd, timeout=5):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def origin_repo(url):
+    url = url.strip().rstrip("/").removesuffix(".git")
+    m = (re.fullmatch(r"(?:https?|ssh)://(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?/([\w.-]+/[\w.-]+)", url)
+         or re.fullmatch(r"[^@/\s]+@([^:/\s]+):([\w.-]+/[\w.-]+)", url))
+    if not m:
+        return None
+    host, slug = m.group(1), m.group(2)
+    owner, repo = slug.split("/", 1)
+    if host.startswith("-") or owner.startswith("-") or owner in (".", "..") or repo in (".", ".."):
+        return None
+    return slug if host.lower() == "github.com" else f"{host}/{slug}"
+
+
+def remote_has_head(git, head):
+    refs = git("branch", "-r", "--contains", head, "--format=%(refname) %(symref)")
+    if not refs or refs.returncode != 0:
+        return False
+    for line in refs.stdout.splitlines():
+        ref, _, symref = line.partition(" ")
+        if ref.startswith("refs/remotes/") and not ref.startswith("refs/remotes/no-mistakes/") and not symref:
+            return True
+    return False
+
+
+def merged_pr_contains_head(git, head):
+    branch = git("symbolic-ref", "--short", "-q", "HEAD")
+    origin = git("remote", "get-url", "origin")
+    if not branch or branch.returncode != 0 or not origin or origin.returncode != 0:
+        return False
+    name = branch.stdout.strip()
+    repo = origin_repo(origin.stdout)
+    if not name or name.startswith("-") or not repo:
+        return False
+    res = run_cmd(["gh", "pr", "list", "-R", repo, "--state", "merged", "--head", name, "--json", "headRefOid"], timeout=5)
+    if not res or res.returncode != 0:
+        return False
+    try:
+        prs = json.loads(res.stdout)
+    except ValueError:
+        return False
+    if not isinstance(prs, list):
+        return False
+    for pr in prs:
+        if not isinstance(pr, dict):
+            continue
+        oid = pr.get("headRefOid")
+        if not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}", oid.lower()):
+            continue
+        oid = oid.lower()
+        if oid == head:
+            return True
+        anc = git("merge-base", "--is-ancestor", head, oid)
+        if anc and anc.returncode == 0:
+            return True
+    return False
+
+
 def worktree_gate(t):
-    """orca worktree rm is allowed only for a clean worktree whose HEAD is already in the default branch."""
+    """orca worktree rm is allowed only for a clean worktree whose HEAD is landed."""
     sel = next((t[i + 1] for i, a in enumerate(t) if a == "--worktree" and i + 1 < len(t)), "")
     m = re.match(r"(?:path:|id:[^:]+::)(/.*)", sel)
     if not m:
         deny("worktree teardown needs an explicit `--worktree path:<abs>` selector so the landed-and-clean check can run.")
     wt = m.group(1)
-    g = lambda *a: subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True)
-    if not os.path.isdir(wt) or g("rev-parse", "--git-dir").returncode:
+    g = lambda *a: run_cmd(["git", "--no-optional-locks", "-C", wt, *a], timeout=5)
+    check = g("rev-parse", "--git-dir") if os.path.isdir(wt) else None
+    if not check or check.returncode:
         deny(f"hard rule 3: {wt} is not a readable git worktree; cannot prove it holds no unlanded work.")
     status = g("status", "--porcelain", "-uall")
-    if status.returncode or status.stdout.strip():
+    if not status or status.returncode or status.stdout.strip():
         deny(f"hard rule 3: {wt} has uncommitted or untracked files; never discard them.")
-    base = next((b for b in ("main", "master") if g("rev-parse", "--verify", "-q", b).returncode == 0), None)
-    if not base or g("merge-base", "--is-ancestor", "HEAD", base).returncode:
-        deny(f"hard rule 3: the head of {wt} is not in {base or 'the default branch'}; it holds unlanded commits. Land it or get the captain's word to discard.")
+    head_res = g("rev-parse", "--verify", "-q", "HEAD")
+    head = head_res.stdout.strip().lower() if head_res and head_res.returncode == 0 else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        deny(f"hard rule 3: {wt} has no readable HEAD commit; cannot prove it holds no unlanded work.")
+    base = next((b for b in ("main", "master") if (r := g("rev-parse", "--verify", "-q", f"refs/heads/{b}")) and r.returncode == 0), None)
+    if base and (anc := g("merge-base", "--is-ancestor", head, f"refs/heads/{base}")) and anc.returncode == 0:
+        return
+    if remote_has_head(g, head):
+        return
+    if merged_pr_contains_head(g, head):
+        return
+    deny(f"hard rule 3: the head of {wt} is not in {base or 'the default branch'}, on a non-mirror remote, or in a merged PR; it holds unlanded commits. Push or land it first, or have the captain remove the worktree in a normal terminal.")
 
 
 def check_bash(cmd, cwd):
     locked = holds_lock()
     eff = cwd
     protected = [p for p, _ in projects()]
-    for seg in segments(cmd):
+    segs = list(segments(cmd))
+    data = segs
+    if not any(runs_shell(seg) for seg in segs):
+        data = list(segments(mask_quoted_heredocs(cmd)))
+    for seg, data_seg in zip(segs, data):
         t = toks(seg)
         if not t:
             continue
@@ -649,7 +791,7 @@ def check_bash(cmd, cwd):
         writes = []
         if head in FS_MUTATING or (head in ("sed", "perl") and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:])):
             writes += [a for a in t[1:] if a and not a.startswith("-") and (head not in ("sed", "perl") or os.path.isabs(a) or os.path.exists(real(a, eff)))]
-        for match in REDIRECT.finditer(seg):
+        for match in REDIRECT.finditer(data_seg):
             if match[1]:
                 writes.extend(toks(match[1]))
         for w in writes:

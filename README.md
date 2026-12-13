@@ -28,6 +28,7 @@ For agy, review `.agents/hooks.json` and trust the workspace in the CLI. The ins
 agy injects context at SessionStart, checks commands and native delegation at PreToolUse and checks the watcher at Stop.
 Only Claude and Codex hooks automatically record prompts and worker starts.
 Landing orders require a single-line `Land PROJECT BASE BRANCH SHA [PR_URL]`, refuse while away, run live `fml verify ready` on the exact head, and (unless project `yolo` is on) require a captain message within 24 hours containing an unnegated landing verb (`merge`, `land`, `合并`, `并入`) and naming the branch, PR number (`PR2`, `PR 2`, `PR #2`, `#2`) or PR URL, with surrounding text allowed.
+Worktree teardown (`orca worktree rm --worktree path:DIR`) requires a clean tree and allows HEAD only when it is an ancestor of local `main`/`master`, reachable from a remote-tracking ref outside the `no-mistakes` mirror, or equal to / contained in a merged PR head on `origin` (failing closed on lookup errors; `--force` is always refused).
 The optional status button uses the checkout containing `orca-plugin/fml-button` and runs `./bin/fml` there.
 
 ## Home layout

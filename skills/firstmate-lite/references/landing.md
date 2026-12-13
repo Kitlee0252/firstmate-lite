@@ -33,7 +33,7 @@ The worker must recheck unchanged refs and clean base immediately, fast-forward 
 On return run `fml verify landed DIR BASE BRANCH SHA [URL]` before recording completion.
 A successful send proves delivery of instructions only.
 
-**Cleanup** only when everything is recoverable (committed and pushed/landed), nothing is uncommitted, review no longer needs the workspace, open issues have an owner, and the captain allowed discarding anything unlanded. Scout scratch can go once its report exists. Never force: a hook refuses `--force` and any worktree removal whose tree is dirty or whose head is not already in the default branch.
+**Cleanup** only when everything is recoverable (committed and pushed/landed), nothing is uncommitted, review no longer needs the workspace, and open issues have an owner. Scout scratch can go once its report exists. Never force: a hook refuses `--force` and any worktree removal whose tree is dirty or whose HEAD is not in local `main`/`master`, reachable from a non-`no-mistakes` remote-tracking ref, or equal to / contained in a merged `origin` PR head (failing closed on lookup errors). To discard unlanded work, have the captain remove the worktree in a normal terminal.
 
 **Tell the captain** outcomes with full `https://` PR URLs copied from the forge output, then what you need from them.
 
