@@ -314,6 +314,8 @@ class Landing(GuardBase):
             "先别合并 PR2",
             "don't merge PR2",
             "don’t merge PR2",
+            "won't merge PR2",
+            "shouldn’t merge PR2 yet",
             "不用合并 PR2",
             "PR2 不用合并",
             "无需合并 PR2",
