@@ -5,7 +5,8 @@ description: Away mode for a firstmate-lite supervisor - record what is authoriz
 
 # afk
 
-Away mode records the captain's away words and limits and grants nothing beyond them; it never runs while the machine sleeps. Orca still wakes this session for worker results.
+Away mode records the captain's away words and limits and grants nothing beyond them; it never runs while the machine sleeps. Check `fml status`.
+Unless managed, suspend unattended work and follow the manual handoff in firstmate-lite/references/recovery.md.
 
 **Enter** (`/afk [words]`): write `state/afk.md` in the supervisor home with: start time; the captain's away words verbatim (no parser, tokenizer, classifier, or grammar reads them anywhere); the work that existing authorization or the captain's away words cover and may continue; actions that stay off-limits (red merges, local-only landing, cleanup of unlanded work, deploy, publish, anything destructive, irreversible or security-sensitive, credentials); stop conditions; what to check on return. Ask one short question only if the captain's words leave the limits unclear. Implies quiet reporting (see `quiet`). Reply with a two-line confirmation of what continues and what waits.
 
@@ -13,4 +14,4 @@ Away mode records the captain's away words and limits and grants nothing beyond 
 
 **Return** (the captain speaks, says they are back, or `/afk off`): delete `state/afk.md` (deleting it ends away authority), then give a `/bearings`-style brief: decisions waiting, what finished, what is in progress, what stopped and why.
 
-A restart reads `state/afk.md` through `fml context`: resume the contract, do not renegotiate it.
+A restart reads `state/afk.md` through `fml context`: resume only when managed, without renegotiating.

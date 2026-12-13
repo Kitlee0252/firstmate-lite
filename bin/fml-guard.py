@@ -14,9 +14,14 @@ Run through `fml` (`fml hook <event>`, and the home watcher `fml` starts at laun
   ensure             start the home watcher unless it is already running (called by fml at launch)
   watch              the home watcher: wake the supervisor's Orca terminal about stalled workers
 
-Env: FML_HOME (home dir), FML_SUP_PID, ORCA_TERMINAL_HANDLE, FML_WATCH_TICK / FML_STALL_SECS (watcher timing).
+Env: FML_HOME (home dir), ORCA_PANE_KEY, ORCA_TERMINAL_HANDLE, FML_WATCH_TICK / FML_STALL_SECS (watcher timing).
 """
 import argparse
+import errno
+import hashlib
+from urllib.parse import quote
+import shutil
+from contextlib import contextmanager
 import fcntl
 from datetime import date, datetime, timezone
 import json
@@ -60,55 +65,184 @@ def under(p, root):
     return p == root or p.startswith(root.rstrip("/") + "/")
 
 
-def alive(pid):
+@contextmanager
+def mutex(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
     try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError, TypeError, OverflowError):
-        return False
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
-def lock_pid():
+def publish(path, text):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as tmp:
+        try:
+            tmp.write(text + "\n")
+            tmp.flush()
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def process_identity(pid):
+    """Return (start identity, parent). Empty means gone, None means unknown."""
+    if not 0 < pid <= 2147483647:
+        return None, None
     try:
-        if LOCK.is_file() and not LOCK.is_symlink():
-            field = (LOCK.read_text().split() or [""])[0]
-            return int(field) if re.fullmatch(r"[1-9][0-9]*", field) else None
+        if sys.platform == "linux":
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            try:
+                row = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+            except FileNotFoundError:
+                # hidepid can mask a live process.
+                os.kill(pid, 0)
+                return None, None
+            if row[0] in (b"Z", b"X"):
+                return "", None
+            if boot:
+                return f"{boot}:{int(row[19])}", int(row[1])
+        if sys.platform == "darwin":
+            # PROC_PIDTBSDINFO is available even when Seatbelt denies ps and signals.
+            import ctypes
+            import struct
+            info = struct.Struct("=12I48s6I2Q")
+            buf = ctypes.create_string_buffer(info.size)
+            query = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidinfo
+            query.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+            ctypes.set_errno(0)
+            if query(pid, 3, 0, buf, info.size) != info.size:
+                if ctypes.get_errno() == errno.ESRCH:
+                    return "", None
+                os.kill(pid, 0)
+                return None, None
+            flags, status, _, actual, parent, *_, started, usec = info.unpack(buf)
+            if actual == pid and status == 5:
+                return "", None
+            if actual == pid and started and not flags & 4:
+                return f"{started}:{usec:06d}", parent
+    except ProcessLookupError:
+        return "", None
+    except (OSError, ValueError, IndexError, AttributeError, OverflowError):
+        pass
+    return None, None
+
+
+def identity_state(pid, expected):
+    actual, _ = process_identity(pid)
+    if actual is None:
+        return "unknown"
+    if not actual or (expected and actual != expected):
+        return "stale"
+    return "live" if expected else "unknown"
+
+
+def read_owner():
+    if LOCK.is_symlink() or (LOCK.exists() and not LOCK.is_file()):
+        raise ValueError("session lock is not a regular file")
+    try:
+        raw = LOCK.read_text().rstrip("\n")
+    except FileNotFoundError:
+        return None
+    fields = raw.split(" ", 5)
+    if len(fields) in (3, 6) and re.fullmatch("[1-9][0-9]{0,9}", fields[0]) and fields[1] in (
+            "claude", "codex", "agy", "gemini"):
+        if len(fields) == 3 and fields[2].isdigit():
+            return int(fields[0]), fields[1], None, raw, None
+        if (len(fields) == 6 and fields[2] == "v2" and
+                re.fullmatch(r"(?:\d+|[a-f0-9-]{36}):\d+", fields[3]) and
+                re.fullmatch("[a-f0-9]{32}", fields[4]) and "\n" not in raw and
+                (fields[5] == "-" or fields[5].startswith("/"))):
+            return int(fields[0]), fields[1], fields[3], raw, fields[5]
+    raise ValueError("invalid session lock record; confirm no supervisor is running before release")
+
+
+def current_owner():
+    try:
+        return read_owner()
     except (OSError, ValueError):
         return None
 
 
+def ancestor(pid):
+    current = os.getppid()
+    for _ in range(12):
+        if not current or current <= 1:
+            break
+        if current == pid:
+            return True
+        _, current = process_identity(current)
+    return False
+
+
+def holds_lock():
+    owner = current_owner()
+    return bool(owner and ancestor(owner[0]) and identity_state(owner[0], owner[2]) == "live"
+                and owner == current_owner())
+
+
 def acquire(pid, harness, force=False):
-    """Serialize stale-owner checks and publication across both entry points."""
     STATE.mkdir(parents=True, exist_ok=True)
-    directory = os.open(STATE, os.O_RDONLY)
-    try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
+    with mutex(STATE):
+        if not ancestor(pid) or harness not in ("claude", "codex", "agy", "gemini"):
+            raise ValueError("unverified supervisor ancestry")
         if LOCK.is_symlink() or (LOCK.exists() and not LOCK.is_file()):
             raise ValueError("session lock is not a regular file")
-        if LOCK.exists() and not force:
-            record = LOCK.read_text().strip()
-            owner = lock_pid()
-            if owner is None:
-                raise ValueError(f"invalid session lock record in {LOCK}; run fml lock release after confirming no supervisor is running")
-            if owner == pid:
-                return record
-            try:
-                os.kill(owner, 0)
-            except ProcessLookupError:
-                pass  # Only a confirmed dead PID is stale.
-            else:
-                raise ValueError(f"supervisor session already active in {HOME} (pid {owner}). Stay read-only there or use --force.")
-        stamp = f"{pid} {harness} {int(time.time())}"
-        with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as tmp:
-            try:
-                tmp.write(stamp + "\n")
-                tmp.flush()
-                os.replace(tmp.name, LOCK)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
+        if not force:
+            owner = read_owner()
+            if owner:
+                state = identity_state(owner[0], owner[2])
+                if state == "live" and owner[:2] == (pid, harness):
+                    return owner[3]
+                if state != "stale":
+                    raise ValueError(f"supervisor session already active or unknown (pid {owner[0]}). "
+                                     "Stay read-only or use --force only after checking for another writer.")
+        started, _ = process_identity(pid)
+        if not started:
+            raise ValueError("cannot verify supervisor start identity")
+        stamp = f"{pid} {harness} v2 {started} {os.urandom(16).hex()} {resolve_cli() or '-'}"
+        publish(LOCK, stamp)
         return stamp
-    finally:
-        os.close(directory)
+
+
+def lock_command(action):
+    if action == "release":
+        STATE.mkdir(parents=True, exist_ok=True)
+        with mutex(STATE):
+            print("warning: releasing a live lock risks two writers", file=sys.stderr)
+            LOCK.unlink(missing_ok=True)
+            print("released")
+        return
+    if action != "status":
+        deny("usage: fml lock status|release")
+    try:
+        owner = read_owner()
+    except (OSError, ValueError) as exc:
+        print(exc)
+        sys.exit(1)
+    state = identity_state(owner[0], owner[2]) if owner else "stale"
+    if state == "stale":
+        print("unlocked")
+    elif state == "unknown":
+        print("locked: unknown identity; read-only")
+        sys.exit(1)
+    else:
+        print(f"locked: {owner[0]} {owner[1]} v2")
+
+
+def session_line(hook):
+    reason = "no verified supervisor lock"
+    if hook and not holds_lock():
+        reason = session_start() or reason
+    owner = current_owner()
+    if owner and holds_lock():
+        print(f"--- SESSION: holds the supervisor lock (pid {owner[0]})")
+    else:
+        if owner and identity_state(owner[0], owner[2]) != "stale":
+            reason = f"another supervisor (pid {owner[0]}) or unknown identity"
+        print(f"--- SESSION: READ-ONLY ({reason}). No dispatch, steering, landing or cleanup here. "
+              "Answer from records only. Use the holder or start a fresh session in the home with trusted hooks.")
+    print_mode()
 
 
 def harness_name(command, args):
@@ -219,62 +353,6 @@ def session_start():
     return ""
 
 
-def seatbelt_owner(*, require_ancestor=True):
-    """Seatbelt can deny ps and signal probes but permit kernel PID/PPID reads."""
-    if sys.platform != "darwin" or os.environ.get("CODEX_SANDBOX") != "seatbelt":
-        return False
-    import ctypes
-    import struct
-
-    try:
-        owner = lock_pid()
-        if not owner or owner <= 1:
-            return False
-        record = LOCK.read_bytes()
-        field, harness, claimed = record.split()
-        if int(field) != owner or (require_ancestor and harness != b"codex"):
-            return False
-        # Darwin <sys/proc_info.h>: PROC_PIDTBSDINFO = 3, struct proc_bsdinfo.
-        # Use only the kernel's live process tree, never a caller-supplied PID or token.
-        info = struct.Struct("=12I48s6I2Q")
-        buf = ctypes.create_string_buffer(info.size)
-        query = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
-        query.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
-        pid = os.getppid() if require_ancestor else owner
-        for _ in range(12):
-            if pid <= 1 or query(pid, 3, 0, buf, info.size) != info.size:
-                return False
-            flags, status, _exit, actual, parent, *_, started, _usec = info.unpack(buf)
-            if actual != pid or flags & 4 or status == 5:  # PROC_FLAG_INEXIT or SZOMB
-                return False
-            if pid == owner:
-                return started <= int(claimed) and LOCK.read_bytes() == record
-            pid = parent
-    except (OSError, AttributeError, ValueError, OverflowError):
-        return False
-    return False
-
-
-def holds_lock():
-    owner = lock_pid()
-    if not owner or owner <= 1:
-        return False
-    try:
-        os.kill(owner, 0)
-        pid = os.getppid()
-        for _ in range(12):
-            if pid <= 1:
-                return False
-            if pid == owner:
-                return lock_pid() == owner
-            pid = int(process_field(pid, "ppid="))
-    except (PermissionError, ValueError):
-        return seatbelt_owner()
-    except (OSError, OverflowError):
-        return False
-    return False
-
-
 def projects():
     """[(realpath, yolo_on)] from the `## Projects` table of data/captain.md."""
     out, sect = [], ""
@@ -302,7 +380,7 @@ def deny(why):
 # ---------------------------------------------------------------- PreToolUse
 
 def protected_record(p):
-    return p in {str(STATE / name) for name in ("session.lock", "watch.pid")} or under(p, str(INBOX))
+    return p in {str(STATE / name) for name in ("session.lock", "watch.pid", ".watch")} or under(p, str(INBOX))
 
 
 def edit_allowed(path, cwd):
@@ -565,96 +643,141 @@ def brief_text(segs_tokens, cwd):
     return "\n".join(out)
 
 
-def run_cmd(cmd, timeout=5):
-    try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return None
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
 
 
-def origin_repo(url):
-    url = url.strip().rstrip("/").removesuffix(".git")
-    m = (re.fullmatch(r"(?:https?|ssh)://(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?/([\w.-]+/[\w.-]+)", url)
-         or re.fullmatch(r"[^@/\s]+@([^:/\s]+):([\w.-]+/[\w.-]+)", url))
-    if not m:
-        return None
-    host, slug = m.group(1), m.group(2)
-    owner, repo = slug.split("/", 1)
-    if host.startswith("-") or owner.startswith("-") or owner in (".", "..") or repo in (".", ".."):
-        return None
-    return slug if host.lower() == "github.com" else f"{host}/{slug}"
+def check_git(path, *args):
+    return subprocess.check_output(["git", "--no-optional-locks", "--no-replace-objects",
+                                    "-C", path, *args], stderr=subprocess.PIPE, text=True, timeout=8).strip()
 
 
-def remote_has_head(git, head):
-    refs = git("branch", "-r", "--contains", head, "--format=%(refname) %(symref)")
-    if not refs or refs.returncode != 0:
-        return False
-    for line in refs.stdout.splitlines():
-        ref, _, symref = line.partition(" ")
-        if ref.startswith("refs/remotes/") and not ref.startswith("refs/remotes/no-mistakes/") and not symref:
-            return True
-    return False
+def clean_checkout(path):
+    require(check_git(path, "rev-parse", "--show-toplevel") == str(path), "not a checkout root")
+    require(not check_git(path, "-c", "core.fsmonitor=false", "status", "--porcelain",
+                          "-uall", "--ignored", "--ignore-submodules=none"), "dirty or ignored files")
+    for entry in check_git(path, "ls-files", "-s", "-z").split("\0"):
+        if entry.startswith("160000 "):
+            child = path / entry.split("\t", 1)[1]
+            require(child.resolve() == child and child.is_dir(), "unknown submodule")
+            clean_checkout(child)
 
 
-def merged_pr_contains_head(git, head):
-    branch = git("symbolic-ref", "--short", "-q", "HEAD")
-    origin = git("remote", "get-url", "origin")
-    if not branch or branch.returncode != 0 or not origin or origin.returncode != 0:
-        return False
-    name = branch.stdout.strip()
-    repo = origin_repo(origin.stdout)
-    if not name or name.startswith("-") or not repo:
-        return False
-    res = run_cmd(["gh", "pr", "list", "-R", repo, "--state", "merged", "--head", name, "--json", "headRefOid"], timeout=5)
-    if not res or res.returncode != 0:
-        return False
-    try:
-        prs = json.loads(res.stdout)
-    except ValueError:
-        return False
-    if not isinstance(prs, list):
-        return False
-    for pr in prs:
-        if not isinstance(pr, dict):
-            continue
-        oid = pr.get("headRefOid")
-        if not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}", oid.lower()):
-            continue
-        oid = oid.lower()
-        if oid == head:
-            return True
-        anc = git("merge-base", "--is-ancestor", head, oid)
-        if anc and anc.returncode == 0:
-            return True
-    return False
+def check_archive(task, record):
+    owners, files = record["pendingOwners"], record["files"]
+    require(record["archived"] is True and isinstance(owners, list) and all(map(identifier, owners)),
+            "unconfirmed archive or unowned decision")
+    root = DATA / "reports" / task
+    require(isinstance(files, dict) and "report.md" in files and root.resolve() == root, "missing report")
+    report = (root / "report.md")
+    for name, expected in files.items():
+        path = root / name
+        require(identifier(name) and path.resolve() == path and path.is_file(), "unsafe attachment")
+        require(path.stat().st_size > 0 and expected == [path.stat().st_size, file_digest(path)],
+                "archive mismatch")
+    text = report.read_text()
+    for target in re.findall(r"\]\(([^)]+)\)", text):
+        require(target.startswith(("https://", "#")) or target in files, "missing linked evidence")
+    require(all(name in text for name in files if name != "report.md"), "unreferenced attachment")
+    require(set(p.name for p in root.iterdir()) == set(files), "archive inventory mismatch")
 
 
-def worktree_gate(t):
-    """orca worktree rm is allowed only for a clean worktree whose HEAD is landed."""
-    sel = next((t[i + 1] for i, a in enumerate(t) if a == "--worktree" and i + 1 < len(t)), "")
-    m = re.match(r"(?:path:|id:[^:]+::)(/.*)", sel)
-    if not m:
-        deny("worktree teardown needs an explicit `--worktree path:<abs>` selector so the landed-and-clean check can run.")
-    wt = m.group(1)
-    g = lambda *a: run_cmd(["git", "--no-optional-locks", "-C", wt, *a], timeout=5)
-    check = g("rev-parse", "--git-dir") if os.path.isdir(wt) else None
-    if not check or check.returncode:
-        deny(f"hard rule 3: {wt} is not a readable git worktree; cannot prove it holds no unlanded work.")
-    status = g("status", "--porcelain", "-uall")
-    if not status or status.returncode or status.stdout.strip():
-        deny(f"hard rule 3: {wt} has uncommitted or untracked files; never discard them.")
-    head_res = g("rev-parse", "--verify", "-q", "HEAD")
-    head = head_res.stdout.strip().lower() if head_res and head_res.returncode == 0 else ""
-    if not re.fullmatch(r"[0-9a-f]{40}", head):
-        deny(f"hard rule 3: {wt} has no readable HEAD commit; cannot prove it holds no unlanded work.")
-    base = next((b for b in ("main", "master") if (r := g("rev-parse", "--verify", "-q", f"refs/heads/{b}")) and r.returncode == 0), None)
-    if base and (anc := g("merge-base", "--is-ancestor", head, f"refs/heads/{base}")) and anc.returncode == 0:
+def file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def forge_query(repo, endpoint, fields):
+    return subprocess.check_output(["gh-axi", "api", f"/repos/{repo}/{endpoint}", "--jq", fields],
+                                   stderr=subprocess.PIPE, text=True, timeout=8).strip()
+
+
+def check_delivery(project, base, mode, forge, record):
+    head = record["head"]
+    if mode == "local-only":
+        require("pr" not in record, "unexpected PR")
+        check_git(project, "merge-base", "--is-ancestor", head, "refs/heads/" + base)
         return
-    if remote_has_head(g, head):
-        return
-    if merged_pr_contains_head(g, head):
-        return
-    deny(f"hard rule 3: the head of {wt} is not in {base or 'the default branch'}, on a non-mirror remote, or in a merged PR; it holds unlanded commits. Push or land it first, or have the captain remove the worktree in a normal terminal.")
+    require(mode in ("direct-PR", "no-mistakes") and re.fullmatch(r"[\w-]+/[\w.-]+", forge)
+            and forge.split("/")[1] not in (".", ".."), "missing original forge")
+    url = check_git(project, "remote", "get-url", "origin").removesuffix(".git")
+    require(url in ("https://github.com/" + forge, "git@github.com:" + forge), "origin mismatch")
+    ref, kind, tip = forge_query(forge, "git/ref/heads/" + quote(base, safe="/"),
+                                 '[.ref,.object.type,.object.sha] | join(" ")').split()
+    require(ref == "refs/heads/" + base and kind == "commit" and re.fullmatch("[a-f0-9]{40}", tip),
+            "unknown base head")
+    landed = head
+    if "pr" in record:
+        number = record["pr"]
+        require(type(number) is int and number > 0, "invalid PR")
+        fields = forge_query(forge, f"pulls/{number}",
+                             '[.base.repo.full_name,.number,.base.ref,.head.ref,.head.sha,.merged,'
+                             '.merge_commit_sha] | map(tostring) | join(" ")').split()
+        require(len(fields) == 7 and fields[:6] == [forge, str(number), base, record["branch"], head, "true"]
+                and re.fullmatch("[a-f0-9]{40}", fields[6]), "unverified merge")
+        landed = fields[6]
+    check_git(project, "merge-base", "--is-ancestor", landed, tip)
+
+
+def cleanup_candidate(task):
+    """Delivery and archive evidence only. Even a candidate never authorizes removal."""
+    require(holds_lock() and identifier(task), "need supervisor lock and task")
+    brief = STATE / "briefs" / (task + ".md")
+    require(brief.resolve() == brief, "unsafe brief")
+    lines = brief.read_text().splitlines()
+    kind = lines[0]
+    require(kind in ("ship", "scout"), "unknown task kind")
+    matches = [[cell.strip() for cell in row.split("|")] for row in section("Projects")
+               if row.startswith("/") and row.split("|")[0].strip() in lines]
+    require(len(matches) == 1, "ambiguous original clone")
+    project = Path(matches[0][0])
+    require(project.resolve() == project, "noncanonical project")
+    base, = [line[6:] for line in lines if line.startswith("Base: ")]
+    mode, = [line[10:] for line in lines if line.startswith("Delivery: ")]
+    require(re.fullmatch(r"[\w./-]+", base) and not base.startswith("-"), "invalid base")
+    check_git(project, "check-ref-format", "refs/heads/" + base)
+    require(ship_mode(matches[0], "\n".join(lines)) == mode, "delivery policy changed")
+    links = []
+    for _, group, key, body in rows(read(BOOK).splitlines()):
+        match = re.search(rf"\bowner: (run_[\w-]+) / {re.escape(task)} / ([\w-]+)\b", body)
+        if match:
+            links.append((match[1], match[2], key, body))
+    run, dispatch, key, body = links[0]
+    require(len(links) == 1 and dispatch == key, "ambiguous dispatch")
+    record = json.loads(body.split(" cleanup=", 1)[1])
+    require(record["dedicated"] is True and record["host"] == "local"
+            and identifier(record["repoId"]) and identifier(record["instance"]), "unbound or shared")
+    path = Path(record["path"])
+    require(path.is_absolute() and path.resolve() == path and path != project, "not a dedicated checkout")
+    require(check_git(project, "worktree", "list", "--porcelain", "-z").split("\0")[0] == "worktree " + str(project)
+            and check_git(project, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            == check_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), "wrong checkout")
+    workspace = record["repoId"] + "::" + str(path)
+    tree = orca_json("worktree", "show", "--worktree", "id:" + workspace, "--environment", "local")["data"]
+    require(tree and all(tree["worktree"].get(k) == v for k, v in
+                         dict(id=workspace, repoId=record["repoId"], instanceId=record["instance"],
+                              path=str(path), isMain=False).items()), "workspace identity unknown")
+    clean_checkout(path)
+    require(record["branch"] != base and check_git(path, "symbolic-ref", "HEAD") == "refs/heads/" + record["branch"]
+            and check_git(path, "rev-parse", "HEAD") == record["head"], "head or branch changed")
+    if kind == "scout":
+        check_archive(task, record)
+        check_git(project, "merge-base", "--is-ancestor", record["head"], "refs/heads/" + base)
+    else:
+        forge = [line[7:] for line in lines if line.startswith("Forge: ")]
+        check_delivery(project, base, mode, forge[0] if len(forge) == 1 else "", record)
+    worker = orca_json("orchestration", "worker-show", "--dispatch", dispatch, "--environment", "local")["data"]
+    require(worker and worker.get("runId") == run and worker.get("taskId") == task
+            and worker.get("workspace") == workspace and not worker.get("handedOnTo")
+            and worker.get("state") in ("succeeded", "failed") and worker.get("terminalState") == "released"
+            and worker.get("liveness") not in ("live", "unverifiable", "unknown"),
+            "release or dispatch identity unverified")
+    require(holds_lock(), "supervisor changed")
+    print("delivery candidate only; cleanup_deferred: ownership_race_unresolved")
 
 
 def check_bash(cmd, cwd):
@@ -669,11 +792,16 @@ def check_bash(cmd, cwd):
         t = toks(seg)
         if not t:
             continue
-        while t and re.match(r"[A-Za-z_]\w*=", t[0]):
+        if os.path.basename(t[0]) == "env" and t[1:2] in (["-i"], ["--ignore-environment"]):
+            t = t[2:]
+        while t and (re.match(r"[A-Za-z_]\w*=", t[0]) or os.path.basename(t[0]) in
+                     ("command", "env", "exec", "nohup", "sudo", "--")):
             t = t[1:]
         if not t:
             continue
         head = os.path.basename(t[0])
+        if head in SHELL_RUNNERS and len(t) >= 3 and re.fullmatch("-[a-z]*c", t[1]):
+            check_bash(t[2], eff)
         if head == "cd" and len(t) > 1:
             eff = real(t[1], eff)
             continue
@@ -687,7 +815,16 @@ def check_bash(cmd, cwd):
         if ".fml-exceptions" in rest or ".fml-managed" in rest:
             deny("the supervisor's edit exceptions and managed-file records are the captain's to change.")
         orch = None
-        if head == "orca":
+        is_cli = (head.lower() in {"orca", "orca-dev", "orca-ide", "orca.exe", "orca.cmd"}
+                  or t[0] in ("$(fml cli)", "$ORCA_CLI_COMMAND", "${ORCA_CLI_COMMAND}")
+                  or CLI and real(shutil.which(t[0]) or t[0], eff) == CLI)
+        if is_cli:
+            if (len(t) > 1 and t[1].startswith("-") and t[1] not in ("--help", "--version")
+                    or len(t) > 2 and t[1] in ("orchestration", "worktree", "workspace", "terminal")
+                    and t[2].startswith("-") and t[2] != "--help"):
+                deny("put Orca options after the guarded command")
+            if t[0] == "orca" and linux_external():
+                deny("Linux external terminal: never use bare orca; use fml cli")
             pair = tuple(t[1:3])
             if pair == ("workspace", "cleanup") and "run" in t:
                 deny("bulk cleanup bypasses the supervisor lock and landed check")
@@ -709,8 +846,8 @@ def check_bash(cmd, cwd):
                     deny("this session does not hold the supervisor lock (`fml context` says READ-ONLY): no dispatch, steering, landing or cleanup here.")
             if "--force" in t:
                 deny("hard rule 3: never force a teardown; a refusal is a captain hold, not a `--force`.")
-            if len(t) > 2 and t[1] == "worktree" and t[2] == "rm":
-                worktree_gate(t)
+            if pair in {("worktree", "rm"), ("worktree", "remove"), ("worktree", "delete")} or "--delete-branch" in t:
+                deny("hard rule 3: cleanup_deferred: ownership_race_unresolved; no automatic worktree removal")
             if len(t) > 2 and t[1] == "terminal" and t[2] == "send":
                 deny("never type into another terminal; steer workers with `orchestration send`.")
             if orch in ("worker-start", "send", "reply", "dispatch", "task-create", "gate-resolve"):
@@ -723,6 +860,10 @@ def check_bash(cmd, cwd):
                         orch in ("dispatch", "worker-start") and ship or promote):
                     brief_gate(text, t)
                 landing_gate(text)
+            if head.lower() in ("orca", "orca-dev", "orca-ide", "orca.exe", "orca.cmd"):
+                target = shutil.which(t[0]) if "/" not in t[0] else t[0]
+                if (target and CLI and real(target, eff) != CLI) or (not CLI and os.environ.get("ORCA_CLI_COMMAND")):
+                    deny("not the session's selected Orca CLI; check fml cli")
         if head == "git" or (head in ("gh", "gh-axi") and GH_MUTATING.search(rest)):
             args, repo = t[1:], eff
             while args and args[0].startswith("-"):
@@ -753,6 +894,8 @@ def check_bash(cmd, cwd):
                 writes.extend(toks(match[1]))
         for w in writes:
             p = real(w, eff)
+            if head in ("rm", "rmdir", "mv") and (Path(p) / ".git").exists():
+                deny("hard rule 3: do not remove a checkout or bypass Orca registration")
             if under(p, str(DATA)) or under(p, str(STATE)):
                 if not locked:
                     deny("home writes require the supervisor lock")
@@ -966,12 +1109,128 @@ def posttool(payload):
 
 # ------------------------------------------------------------------ watcher
 
-def orca_json(*args, timeout=30):
+def resolve_cli():
+    selected = os.environ.get("ORCA_CLI_COMMAND")
+    if not selected:
+        if os.environ.get("ORCA_DEV_REPO_ROOT"):
+            selected = "orca-dev"
+        elif sys.platform.startswith("linux") and not os.environ.get("ORCA_TERMINAL_HANDLE"):
+            selected = "orca-ide"
+        else:
+            selected = "orca"
+    if selected == "orca" and linux_external():
+        return None
+    path = shutil.which(selected)
+    if path and "\n" not in path and "\r" not in path:
+        path = os.path.realpath(path)
+        if not linux_external() or path != "/usr/bin/orca":
+            return path
+
+
+def linux_external():
+    return sys.platform.startswith("linux") and not os.environ.get("ORCA_TERMINAL_HANDLE")
+
+
+def session_cli():
+    owner = current_owner()
+    if owner and holds_lock():
+        return None if owner[4] == "-" else owner[4]
+    return resolve_cli()
+
+
+def identifier(value):
+    return isinstance(value, str) and bool(re.fullmatch(KEY, value)) and len(value) <= 160
+
+
+def valid_result(args, data):
+    if not isinstance(data, dict):
+        return False
+    op = args[1] if args[0] == "orchestration" else args[0]
+    if op == "run-current":
+        return "runId" in data and (data["runId"] is None or identifier(data["runId"]))
+    if op == "worker-show":
+        obj = data.get("dispatch", data)
+        return (isinstance(obj, dict) and (obj.get("id") or obj.get("dispatchId")) == args[3]
+                and all(isinstance(data.get(k, {}), dict) for k in ("projection", "worker")))
+    if op == "worker-list":
+        return (isinstance(data.get("workers"), list)
+                and all(isinstance(w, dict) and identifier(w.get("dispatchId"))
+                        and identifier(w.get("state")) for w in data["workers"])
+                and (data.get("nextCursor") is None or isinstance(data["nextCursor"], str)
+                     and bool(data["nextCursor"])))
+    if op == "task-list":
+        return isinstance(data.get("tasks"), list) and all(
+            isinstance(t, dict) and identifier(t.get("taskId") or t.get("id")) for t in data["tasks"])
+    field = {"status": "runtime", "terminal": "terminal", "worktree": "worktree"}.get(op)
+    return isinstance(data.get(field), dict)
+
+
+def orca_json(*args, timeout=None):
+    def error(code, rc=None):
+        return dict(kind="error", error_code=code, reason="Orca query " + code,
+                    returncode=rc, data=None)
+
+    if not CLI or real(CLI) != CLI:
+        return error("unavailable")
     try:
-        out = subprocess.run(["orca", *args, "--json"], capture_output=True, text=True, timeout=timeout).stdout
-        return json.loads(out).get("result") or {}
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
+        proc = subprocess.run([CLI, *args, "--json"], capture_output=True,
+                              env=dict(os.environ, ORCA_CLI_COMMAND=CLI),
+                              timeout=timeout or float(os.environ.get("FML_QUERY_TIMEOUT", 30)))
+        if proc.returncode:
+            return error("exit", proc.returncode)
+        if len(proc.stdout) > 8 * 1024 * 1024:
+            return error("truncated", 0)
+        obj = json.loads(proc.stdout)
+    except subprocess.TimeoutExpired:
+        return error("timeout")
+    except OSError:
+        return error("unavailable")
+    except (ValueError, RecursionError):
+        return error("malformed", 0)
+    if not isinstance(obj, dict) or obj.get("ok") is not True or obj.get("error") is not None:
+        return error("envelope", 0)
+    data = obj.get("result")
+    if not valid_result(args, data):
+        return error("schema", 0)
+    if (obj.get("truncated") or data.get("truncated") or data.get("partialHostErrors")
+            or data.get("warnings") or (data.get("hasMore") and not data.get("nextCursor"))):
+        return error("truncated", 0)
+    empty = (args[:2] == ("orchestration", "run-current") and data["runId"] is None
+             or args[:2] == ("orchestration", "task-list") and data["tasks"] == []
+             or args[:2] == ("orchestration", "worker-list") and data["workers"] == [])
+    return dict(kind="ok_empty" if empty else "ok_data", data=data, error_code=None,
+                reason=None, returncode=0)
+
+
+def supervision():
+    handle = os.environ.get("ORCA_TERMINAL_HANDLE")
+    if not handle:
+        return "external", None
+    pane = os.environ.get("ORCA_PANE_KEY")
+    owner = current_owner()
+    if (not identifier(handle) or not pane or not owner or not owner_live(owner) or os.environ.get("ORCA_PAIRING_CODE")
+            or os.environ.get("ORCA_ENVIRONMENT") not in ("local", "", None)):
+        return "degraded", None
+    status = orca_json("status", timeout=2)["data"]
+    if not status or status["runtime"].get("reachable") is not True or status["runtime"].get("degradations"):
+        return "degraded", None
+    reply = orca_json("terminal", "show", "--terminal", handle, timeout=2)["data"]
+    term = reply["terminal"] if reply else {}
+    if (term.get("handle") == handle and term.get("connected") is True and term.get("writable") is True
+            and not term.get("orphaned") and term.get("worktreePath") == str(HOME)
+            and term.get("agentIdentity") == owner[1] and isinstance(term.get("ptyId"), str) and term["ptyId"]
+            and term.get("tabId") and term.get("leafId")
+            and f"{term['tabId']}:{term['leafId']}" == pane):
+        return "managed", (handle, term["ptyId"])
+    return "degraded", None
+
+
+def print_mode():
+    mode, _ = supervision()
+    print(f"supervision={mode}" + ("" if mode == "managed" else
+          " manual only; no automatic wake. Use fml status at next interaction."))
+    if not CLI or linux_external() or real(shutil.which("orca") or "/") != CLI:
+        print("Orca read grants unavailable for this path; use fml cli and retain approvals.")
 
 
 def age_seconds(text):
@@ -979,21 +1238,23 @@ def age_seconds(text):
     return int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)] if m else None
 
 
-def idle_seconds(info, now, first_seen):
-    # Orca's concise lastActivity can predate the assignment on a reused terminal.
-    started = (info.get("dispatch") or {}).get("dispatchedAt")
-    evidence = (info.get("projection") or {}).get("evidence") or {}
-    observed = evidence.get("lastObservedAt")
-    if started:
-        try:
-            stamp = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
-            if isinstance(observed, (int, float)):
-                return now - max(stamp, observed / 1000)
-            return now - max(stamp, first_seen)
-        except (ValueError, TypeError):
-            return now - first_seen
-    age = age_seconds(info.get("lastActivity"))
-    return now - first_seen if age is None else age
+def idle_seconds(info, now):
+    dispatch = info.get("dispatch", {})
+    if not isinstance(dispatch, dict):
+        return None
+    evidence = info.get("projection", {}).get("evidence")
+    if "dispatch" not in info:
+        age = info.get("lastActivity")
+        return age_seconds(age) if isinstance(age, str) else None
+    if not isinstance(evidence, dict):
+        return None
+    try:
+        stamp = datetime.strptime(dispatch["dispatchedAt"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        observed = evidence["lastObservedAt"]
+        if type(observed) in (int, float) and 0 < observed <= now * 1000:
+            return now - max(stamp.timestamp(), observed / 1000)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
 
 
 def review_change(body):
@@ -1007,113 +1268,237 @@ def review_change(body):
             ["gh-axi", "api", f"/repos/{repo}/pulls/{number}", "--jq",
              'if .merged then "merged" elif .state == "closed" then "closed" else .head.sha end'],
             stderr=subprocess.PIPE, text=True, timeout=5).strip()
+        if state in ("merged", "closed"):
+            return state
+        if not re.fullmatch("[0-9a-f]{40}", state):
+            return "unverified"
         if state != sha:
-            return state if state in ("merged", "closed") else "head changed"
+            return "head changed"
         checks = subprocess.run(["gh-axi", "pr", "checks", number, "-R", repo], capture_output=True, timeout=5)
-        return {0: "green", 8: "pending"}.get(checks.returncode, "checks failed or unavailable")
+        return {0: "green", 1: "checks failed or unavailable", 8: "pending"}.get(checks.returncode, "unverified")
     except (OSError, subprocess.SubprocessError):
         return "unverified"
 
 
+def run_snapshot(run):
+    tasks = orca_json("orchestration", "task-list", "--run", run, "--ready")
+    errors, workers, ready = set(), [], set()
+    if tasks["data"] is None:
+        errors.add("tasks-" + tasks["error_code"])
+    else:
+        ready.update(t.get("taskId") or t.get("id") for t in tasks["data"]["tasks"])
+    seen = set()
+    cursor = []
+    while True:
+        reply = orca_json("orchestration", "worker-list", "--run", run, *cursor)
+        page = reply["data"]
+        if page is None:
+            errors.add("workers-" + reply["error_code"])
+            break
+        scope = page.get("scope", {})
+        if not isinstance(scope, dict) or scope.get("source") == "all" or scope.get("runId", run) != run:
+            errors.add("workers-scope")
+            break
+        workers.extend(page["workers"])
+        token = page.get("nextCursor")
+        if not token:
+            break
+        if token in seen or len(seen) >= 1000:
+            errors.add("workers-pagination")
+            break
+        seen.add(token)
+        cursor = ["--cursor", token]
+    return dict(coverage="partial" if errors else "complete", ready=ready, workers=workers, errors=errors)
+
+
 def work_snapshot():
-    """Never list unscoped workers or consume the supervisor's messages."""
-    current = orca_json("orchestration", "run-current").get("runId")
-    runs = {current} if current else set()
+    """Read only bound or recorded Runs. Never check or acknowledge mail."""
+    current = orca_json("orchestration", "run-current")
+    errors, runs = set(), set()
+    if current["data"] is None:
+        errors.add("binding-" + current["error_code"])
+    elif current["kind"] == "ok_data":
+        if supervision()[0] == "managed":
+            runs.add(current["data"]["runId"])
+        elif os.environ.get("ORCA_TERMINAL_HANDLE"):
+            errors.add("binding-unverified")
     due = {f"note {p.stem}" for p in pending() if p.stem.isdigit()}
     for _, section_name, key, body in rows(read(BOOK).splitlines()):
         if section_name not in (HELD, OPEN):
             continue
-        when = until(body)
-        if when and when > date.today():
-            continue
         owner = re.search(r"owner: (run_[\w-]+) /", body)
         if owner:
             runs.add(owner[1])
+        when = until(body)
+        if when and when > date.today():
+            continue
         change = review_change(body)
-        if change:
+        if change == "unverified":
+            errors.add("review-" + key)
+        elif change:
             due.add(f"review {key} {change}")
         elif when or (section_name == OPEN and not owner and not re.search(r"\bowner:\s+\S", body)):
             due.add(f"review {key}")
-    workers = []
-    for run in runs:
-        tasks = orca_json("orchestration", "task-list", "--run", run, "--ready")
-        for task in tasks.get("tasks", []):
-            key = task.get("taskId") or task.get("id")
-            if key and re.fullmatch(KEY, key):
-                due.add(f"ready {key}")
-        args = ["orchestration", "worker-list", "--run", run]
-        seen = set()
-        while True:
-            page = orca_json(*args)
-            workers.extend(page.get("workers", []))
-            cursor = page.get("nextCursor")
-            if not cursor or cursor in seen:
-                break
-            seen.add(cursor)
-            args = args[:4] + ["--cursor", cursor]
-    return due, workers
+    snapshots = {}
+    for run in sorted(runs):
+        snap = snapshots[run] = run_snapshot(run)
+        due.update(f"ready {key}" for key in snap["ready"])
+        errors.update(f"{run}/{code}" for code in snap["errors"])
+    return due, snapshots, errors
 
 
-def watch():
-    sup = int(os.environ.get("FML_SUP_PID") or 0)
-    handle = os.environ.get("ORCA_TERMINAL_HANDLE", "")
-    tick = float(os.environ.get("FML_WATCH_TICK") or 60)
-    stall = float(os.environ.get("FML_STALL_SECS") or 600)
-    first, woke = {}, {}
-    pf = STATE / "watch.pid"
-    notified = set()
-    while alive(sup) and handle and lock_pid() == sup:
-        due, workers = work_snapshot()
-        notified.intersection_update(due)
-        alerts = sorted(due - notified)
-        stale = []
-        for w in workers:
-            d = w.get("dispatchId")
-            if not d or w.get("state") in ("succeeded", "failed", "cancelled", "canceled", "abandoned") or w.get("liveness") == "exited":
+def status_summary():
+    due, runs, errors = work_snapshot()
+    coverage = "partial" if errors else "complete" if runs else "unknown"
+    print(f"coverage={coverage} scoped_runs={len(runs)} reminders={len(due)}")
+    for run, snap in list(runs.items())[:8]:
+        print(run, snap["coverage"], f"ready={len(snap['ready'])}" if not snap["errors"] else "",
+              f"workers={len(snap['workers'])}" if not snap["errors"] else "workers=unknown")
+    if len(runs) > 8:
+        print("additional runs:", len(runs) - 8)
+    if errors:
+        print("incomplete:", *sorted(errors)[:8])
+        sys.exit(1)
+
+
+def stalls(snapshots, errors, threshold):
+    stale, active = {}, set()
+    settled = {"succeeded", "failed", "cancelled", "canceled", "abandoned"}
+    for run, snap in snapshots.items():
+        if snap["errors"]:
+            continue
+        for w in snap["workers"]:
+            d = w["dispatchId"]
+            if w["state"] in settled or w.get("liveness") == "exited" or w.get("terminalState") == "released":
                 continue
+            if w.get("liveness") != "live":
+                errors.add(f"{run}/{d}/liveness-unknown")
+                continue
+            active.add(d)
             info = orca_json("orchestration", "worker-show", "--dispatch", d, "--full")
-            now = time.time()
-            first.setdefault(d, now)
-            age = idle_seconds(info, now, first[d])
-            if age >= stall and now - woke.get(d, 0) >= stall:
-                elapsed = f"{int(age)}s" if age < 60 else f"{int(age // 60)}m"
-                stale.append((d, f"{d} (idle {elapsed})"))
-        if (alerts or stale) and alive(sup) and lock_pid() == sup:
-            message = "[fml watch] Not a captain message. "
-            if alerts:
-                message += "Check fml context and fml inbox list: " + ", ".join(alerts) + ". "
-            if stale:
-                message += "No activity from: " + "; ".join(note for _, note in stale)
-                message += ". Run orca orchestration worker-show --dispatch <id> for each. Stay silent for a declared wait."
-            sent = subprocess.run(["orca", "terminal", "send", "--terminal", handle, "--enter", "--text", message],
-                                  capture_output=True)
-            if sent.returncode == 0:
-                notified = due
-                woke.update({d: time.time() for d, _ in stale})
-        time.sleep(tick)
-    try:
-        if pf.read_text().split()[0] == str(os.getpid()):
-            pf.unlink()
-    except (OSError, IndexError):
-        pass
+            data = info["data"]
+            if data is None:
+                errors.add(f"{run}/{d}/show-{info['error_code']}")
+                continue
+            projection = data.get("projection", {})
+            verdict = projection.get("liveness") or {}
+            if (data.get("handedOnTo") or data.get("worker", data).get("state") in settled
+                    or not isinstance(verdict, dict) or verdict.get("verdict", "live") != "live"
+                    or data.get("liveness", "live") != "live"):
+                continue
+            age = idle_seconds(data, time.time())
+            if age is None:
+                errors.add(f"{run}/{d}/activity-unknown")
+            elif age >= threshold:
+                stale[d] = f"{int(age)}s" if age < 60 else f"{int(age // 60)}m"
+    return stale, active
 
 
-def ensure(sup=None):
-    sup = sup or int(os.environ.get("FML_SUP_PID") or 0) or lock_pid()
-    if not (sup and alive(sup) and os.environ.get("ORCA_TERMINAL_HANDLE")):
+WATCH = STATE / "watch.pid"
+WATCH_MUTEX = STATE / ".watch"
+
+
+def watch_record():
+    if WATCH.is_symlink() or (WATCH.exists() and not WATCH.is_file()):
+        raise ValueError("invalid watcher record")
+    return read(WATCH).strip()
+
+
+def owner_live(owner):
+    return owner == current_owner() and identity_state(owner[0], owner[2]) == "live"
+
+
+def ensure():
+    owner = current_owner()
+    if not owner or not holds_lock():
         return
-    pf = STATE / "watch.pid"
-    try:
-        wpid, spid = pf.read_text().split()[:2]
-        if alive(wpid) and spid == str(sup):
+    mode, binding = supervision()
+    if mode != "managed":
+        return
+    WATCH_MUTEX.mkdir(mode=0o700, exist_ok=True)
+    with mutex(WATCH_MUTEX):
+        if not owner_live(owner):
+            raise ValueError("supervisor changed")
+        fields = watch_record().split()
+        suffix = f"{owner[0]} {owner[3].split()[4]}"
+        if len(fields) == 4 and " ".join(fields[1:3]) == suffix and fields[0].isdigit():
+            state = identity_state(int(fields[0]), fields[3])
+            if state == "live":
+                return
+            if state == "unknown":
+                raise ValueError("cannot verify existing watcher")
+        env = dict(os.environ, ORCA_CLI_COMMAND=CLI)
+        child = subprocess.Popen([sys.executable, "-I", real(__file__), "watch", json.dumps(binding)],
+                                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, env=env)
+        stamp = None
+        try:
+            started, _ = process_identity(child.pid)
+            if not started or not owner_live(owner):
+                raise ValueError("cannot verify watcher owner")
+            stamp = f"{child.pid} {suffix} {started}"
+            publish(WATCH, stamp)
+            if not owner_live(owner) or child.poll() is not None:
+                raise ValueError("watcher startup failed")
+        except BaseException:
+            child.kill()
+            child.wait()
+            if stamp and watch_record() == stamp:
+                WATCH.unlink()
+            raise
+
+
+def watch(binding):
+    tick = float(os.environ.get("FML_WATCH_TICK") or 60)
+    threshold = float(os.environ.get("FML_STALL_SECS") or 600)
+    with mutex(WATCH_MUTEX):
+        owner = current_owner()
+        if not owner or not owner[2]:
             return
-    except (OSError, ValueError):
-        pass
-    STATE.mkdir(parents=True, exist_ok=True)
-    p = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "watch"], start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         env={**os.environ, "FML_SUP_PID": str(sup)})
-    pf.write_text(f"{p.pid} {sup}\n")
+        stamp = f"{os.getpid()} {owner[0]} {owner[3].split()[4]} {process_identity(os.getpid())[0]}"
+    notified, woke, previous, reported = set(), set(), set(), set()
+
+    def owns():
+        return owner_live(owner) and watch_record() == stamp
+
+    try:
+        while owns():
+            due, snapshots, errors = work_snapshot()
+            stale, active = stalls(snapshots, errors, threshold)
+            if not errors:
+                notified.intersection_update(due)
+                woke.intersection_update(active & stale.keys())
+            reported.intersection_update(errors)
+            degraded = (previous & errors) - reported
+            previous = set(sorted(errors)[:1024])
+            alerts = sorted(due - notified)
+            silent = sorted(stale.keys() - woke)
+            if alerts or silent or degraded:
+                message = "[fml watch] Not a captain message. "
+                if alerts:
+                    message += "Check fml context and fml inbox list: " + ", ".join(alerts[:20]) + ". "
+                if silent:
+                    message += "No activity from: " + ", ".join(f"{d} (idle {stale[d]})" for d in silent[:20])
+                    message += ". Run orca orchestration worker-show --dispatch <id> with the selected CLI. Stay silent for a declared wait. "
+                if degraded:
+                    message += "Monitoring degraded. Check fml status; do not infer worker exit or retry."
+                with mutex(WATCH_MUTEX):
+                    if supervision()[1] != binding or not owns() or real(CLI) != CLI:
+                        return
+                    sent = subprocess.run([CLI, "terminal", "send", "--terminal", binding[0], "--enter", "--text", message],
+                                          capture_output=True, timeout=5, env=dict(os.environ, ORCA_CLI_COMMAND=CLI))
+                    if sent.returncode:
+                        return
+                notified.update(alerts[:20])
+                woke.update(silent[:20])
+                reported.update(degraded)
+                if max(len(notified), len(woke), len(reported)) > 4096:
+                    return
+            time.sleep(tick)
+    finally:
+        with mutex(WATCH_MUTEX):
+            if watch_record() == stamp:
+                WATCH.unlink()
 
 
 def main(argv):
@@ -1121,16 +1506,36 @@ def main(argv):
     if cmd == "holds-lock":
         sys.exit(0 if holds_lock() else 1)
     if cmd == "owner-alive":
-        sys.exit(0 if seatbelt_owner(require_ancestor=False) else 1)
+        owner = current_owner()
+        sys.exit(0 if owner and identity_state(owner[0], owner[2]) == "live" else 1)
+    if cmd == "lock":
+        return lock_command(argv[2] if len(argv) > 2 else "status")
+    if cmd == "session-line":
+        return session_line("--hook" in argv)
+    if cmd == "cli":
+        if not CLI or not os.path.isfile(CLI) or not os.access(CLI, os.X_OK) or real(CLI) != CLI:
+            deny("Orca CLI unavailable; check selected executable")
+        print(CLI)
+        return
+    if cmd == "cleanup":
+        try:
+            require(len(argv) == 4 and argv[2] == "--check", "usage: fml cleanup --check TASK")
+            return cleanup_candidate(argv[3])
+        except (OSError, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError):
+            deny("cleanup_deferred: unverified task, delivery, archive or release; retain workspace")
+    if cmd == "status":
+        print_mode()
+        return status_summary()
     if cmd == "acquire":
         try:
+            if argv[3] == "codex" and codex_server(argv[5:]):
+                raise ValueError("shared Codex server cannot own a supervisor session")
+            if argv[4] == "1":
+                print("warning: force takeover risks two writers", file=sys.stderr)
             print(acquire(int(argv[2]), argv[3], argv[4] == "1"))
         except (OSError, ValueError, OverflowError) as exc:
             print(f"fml: {exc}", file=sys.stderr)
             sys.exit(75)
-        return
-    if cmd == "session-start":
-        print(session_start())
         return
     if cmd == "backlog":
         return backlog_context()
@@ -1144,7 +1549,9 @@ def main(argv):
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             deny(str(exc))
     if cmd == "watch":
-        return watch()
+        if len(argv) != 3:
+            deny("watch is internal; use fml ensure")
+        return watch(tuple(json.loads(argv[2])))
     if cmd == "ensure":
         return ensure()
     if cmd == "hook" and len(argv) > 2:
@@ -1154,7 +1561,7 @@ def main(argv):
             # bin/fml already claimed before producing this context.
             context = sys.stdin.read()
             if holds_lock():
-                ensure(lock_pid())
+                ensure()
             print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": context}}]} if context else {}))
             return
         try:
@@ -1175,11 +1582,12 @@ def main(argv):
             if ev == "sessionstart" and not holds_lock():
                 session_start()
             if holds_lock():
-                ensure(lock_pid())
+                ensure()
         return
     sys.stderr.write(__doc__ or "")
     sys.exit(64)
 
 
 if __name__ == "__main__":
+    CLI = session_cli()
     main(sys.argv)

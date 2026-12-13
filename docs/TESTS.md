@@ -4,6 +4,24 @@ Run everything offline (python3 stdlib, shell, optional node and offline Codex p
 
     tests/run.sh
 
+## Offline supervision checks
+
+Use `tests/run.sh -v` on macOS and Ubuntu with Python 3.12 and Node 22.
+The same matrix runs in CI.
+The following checks exercise synthetic homes, temporary repositories and stub CLI replies.
+
+- `test_runtime.py` covers CLI selection, aliases, scoped status, redacted errors, paged failure, mode changes, process identity and concurrent installation.
+- `test_cleanup.py` checks the contracted base locally and via simulated GitHub queries, exact merge evidence, submodules, ignored evidence, archive integrity, release uncertainty and refusal of removal.
+  The old fork-push and descendant-PR allowances were unsafe because neither proves landing of the reviewed head on its intended base.
+- `test_guard.py` includes an eight-process startup barrier repeated ten times, stale watcher replacement, partial Runs, failed activity probes, deduplication and recovery.
+- `test_session_start.py` and `test_fml.py` exercise exec, contention and the real OS process tree.
+  Seatbelt applies on macOS and the agy sandbox init case applies on Linux.
+
+These probes do not establish live Orca wake delivery, safe deletion or provider token use.
+The live records below describe earlier builds.
+For a new live check use a disposable credential-free Orca workspace and compare the actual terminal fields with the mode in context before relying on notifications.
+Keep the workspace if ownership, release, archive hooks or branch retention are uncertain.
+
 ## SessionStart probes
 
 2026-12-13, macOS. The automated tests use disposable homes and stub parents.

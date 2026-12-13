@@ -28,8 +28,33 @@ For agy, review `.agents/hooks.json` and trust the workspace in the CLI. The ins
 agy injects context at SessionStart, checks commands and native delegation at PreToolUse and checks the watcher at Stop.
 Only Claude and Codex hooks automatically record worker starts.
 Landing orders use the single-line `Land PROJECT BASE BRANCH SHA [PR_URL]` path, which runs live `fml verify ready` on the exact head and refuses local-only landing while `state/afk.md` exists; whether a captain message (or away words in `state/afk.md`) approves a green PR is supervisor judgment, matching Firstmate (no text classifier reads prompts or briefs).
-Worktree teardown (`orca worktree rm --worktree path:DIR`) requires a clean tree and allows HEAD only when it is an ancestor of local `main`/`master`, reachable from a remote-tracking ref outside the `no-mistakes` mirror, or equal to / contained in a merged PR head on `origin` (failing closed on lookup errors; `--force` is always refused).
+Supervisor hooks refuse automatic worktree removal, bulk cleanup and force overrides.
+Use [the retention checklist](skills/firstmate-lite/references/landing.md#retention-and-release) and `fml cleanup --check TASK` to verify delivery without deleting anything.
+A settled or released worker can still leave a workspace that must be retained.
 The optional status button uses the checkout containing `orca-plugin/fml-button` and runs `./bin/fml` there.
+
+## Supervision and compatibility
+
+`fml cli` prints the single selected executable.
+The selection order is a nonempty `ORCA_CLI_COMMAND`, development `orca-dev`, external Linux `orca-ide`, then `orca`.
+Use the exact quoted path with spaces intact.
+Failure does not select a different build.
+Static read permissions remain limited to existing commands and do not automatically extend to custom executables.
+Windows is outside the supported launcher platforms.
+
+Check the mode in `fml context` or run `fml status` for a read-only summary of scoped Runs.
+A managed terminal must match the live runtime, writable pane, harness and home.
+In external or degraded mode there is no promise of automatic wake-up.
+Only dispatch with explicit manual supervision and continue on the next interaction.
+Partial coverage or an unknown owner calls for reconciliation.
+The watcher checks every 60 seconds and alerts on verified inactivity of at least 600 seconds by default.
+
+New locks bind the kernel process start identity across launcher exec.
+A live legacy lock is read-only until restart.
+Stop hooks never release it.
+Use operator-only `fml lock release` or `--force` only after independently ruling out another writer.
+For rollback, stop the session, back up private files, verify the owner has exited, reinstall the previous revision and check the managed-file warnings before restarting.
+Preserve worktrees, reports and all Orca execution state.
 
 ## Home layout
 

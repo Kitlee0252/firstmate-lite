@@ -44,6 +44,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# Serialize managed copies and manifest updates with the launcher's refresh.
+if [ "$dry" = 0 ] && [ "$dohome" = 1 ] && { [ "$uninstall" = 0 ] || [ -d "$FML_HOME_DIR" ]; }; then
+  mkdir -p "$FML_HOME_DIR" || exit 1
+  exec 9< "$FML_HOME_DIR"
+  python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' || exit 1
+fi
+
 changes=0; conflicts=0
 say() { printf '%s\n' "$*"; }
 act() { # announce a change; honours --dry-run via $dry
@@ -101,8 +108,10 @@ man_set() { # $1 key, $2 hash (empty hash removes the key); drops the file when 
   if [ -s "$MAN.new" ]; then mv "$MAN.new" "$MAN"; else rm -f "$MAN.new" "$MAN"; fi
 }
 # Hashes of earlier installer copies that count as "unmodified" for a managed file.
-OLD_settings_json="c3a284d952b7283cb9110cf4500158cc026802dc0b10d82b719778360e833965 c4b5fb21c60a116f6da9bcbdeb793409bc05659a88aab8e76ebee91e2f7a9406 31a6a2a60da607cbc3039f8b337011c459044487b9ccbda98eb5568978a514c4 e2ad8c0dd22974f1d7f8451b5519067afd9475c6d932f9d03eaa143671bab6ff"
-OLD_hooks_json="92712c0f34a1dff1b54d63f9b4ae164de4ceee4c97d8768d51c45faa4b970f2c"
+OLD_agents="894bf9802f6c3d6abe108339e5a13b2f16e0e5e80d5b41d7af6fecd7821df5a4"
+OLD_rules="748d97392543b4e527b6439b791bcfd0b8a7926e32f39537da79e69f50ad8a54"
+OLD_settings_json="d547bdb50c7fd3858c8f2a6ce5a5d9a0d7acae509040d5f8f816236f8a074033 c3a284d952b7283cb9110cf4500158cc026802dc0b10d82b719778360e833965 c4b5fb21c60a116f6da9bcbdeb793409bc05659a88aab8e76ebee91e2f7a9406 31a6a2a60da607cbc3039f8b337011c459044487b9ccbda98eb5568978a514c4 e2ad8c0dd22974f1d7f8451b5519067afd9475c6d932f9d03eaa143671bab6ff"
+OLD_hooks_json="e61f9d0d895064a1fcf53270fd129655ad6e8eb1366f77d5fd7a44a22bddf041 92712c0f34a1dff1b54d63f9b4ae164de4ceee4c97d8768d51c45faa4b970f2c"
 
 sync_managed() { # $1 source, $2 dest, $3 manifest key, $4 previously shipped hashes
   s=$1; d=$2; k=$3; sh=$(hash_of "$s")
@@ -125,7 +134,7 @@ sync_managed() { # $1 source, $2 dest, $3 manifest key, $4 previously shipped ha
     act "update $d (unmodified installer copy)"
     [ "$dry" = 1 ] || { cp "$s" "$d" && man_set "$k" "$sh"; }
   else
-    say "warn: $d was modified by hand and differs from $s (left untouched; delete it and re-run to refresh)"
+    say "warn: configuration conflict: $d was modified by hand and differs from $s (left untouched; delete it and re-run to refresh)"
   fi
 }
 
@@ -160,12 +169,12 @@ if [ "$uninstall" = 0 ]; then
       link_to "$skill_root/$s" "$FML_HOME_DIR/.claude/skills/$s" "$REPO/skills/$s"
       link_to "$skill_root/$s" "$FML_HOME_DIR/.agents/skills/$s" "$REPO/skills/$s"
     done
-    sync_managed "$REPO/home/AGENTS.md" "$FML_HOME_DIR/AGENTS.md" AGENTS.md ""
+    sync_managed "$REPO/home/AGENTS.md" "$FML_HOME_DIR/AGENTS.md" AGENTS.md "$OLD_agents"
     copy_if_absent "$REPO/home/CLAUDE.md" "$FML_HOME_DIR/CLAUDE.md"
     sync_managed "$REPO/home/.claude/settings.json" "$FML_HOME_DIR/.claude/settings.json" settings.json "$OLD_settings_json"
     sync_managed "$REPO/home/.codex/hooks.json" "$FML_HOME_DIR/.codex/hooks.json" hooks.json "$OLD_hooks_json"
     sync_managed "$REPO/home/.agents/hooks.json" "$FML_HOME_DIR/.agents/hooks.json" agy-hooks.json ""
-    sync_managed "$REPO/home/.codex/rules/fml.rules" "$FML_HOME_DIR/.codex/rules/fml.rules" fml.rules ""
+    sync_managed "$REPO/home/.codex/rules/fml.rules" "$FML_HOME_DIR/.codex/rules/fml.rules" fml.rules "$OLD_rules"
     for f in "$REPO"/home/data.example/*; do
       copy_if_absent "$f" "$FML_HOME_DIR/data/$(basename "$f")"
     done
@@ -181,12 +190,12 @@ else
       unlink_ours "$skill_root/$s" "$FML_HOME_DIR/.claude/skills/$s"
       unlink_ours "$skill_root/$s" "$FML_HOME_DIR/.agents/skills/$s"
     done
-    remove_managed "$REPO/home/AGENTS.md" "$FML_HOME_DIR/AGENTS.md" AGENTS.md ""
+    remove_managed "$REPO/home/AGENTS.md" "$FML_HOME_DIR/AGENTS.md" AGENTS.md "$OLD_agents"
     remove_copy "$REPO/home/CLAUDE.md" "$FML_HOME_DIR/CLAUDE.md"
     remove_managed "$REPO/home/.claude/settings.json" "$FML_HOME_DIR/.claude/settings.json" settings.json "$OLD_settings_json"
     remove_managed "$REPO/home/.codex/hooks.json" "$FML_HOME_DIR/.codex/hooks.json" hooks.json "$OLD_hooks_json"
     remove_managed "$REPO/home/.agents/hooks.json" "$FML_HOME_DIR/.agents/hooks.json" agy-hooks.json ""
-    remove_managed "$REPO/home/.codex/rules/fml.rules" "$FML_HOME_DIR/.codex/rules/fml.rules" fml.rules ""
+    remove_managed "$REPO/home/.codex/rules/fml.rules" "$FML_HOME_DIR/.codex/rules/fml.rules" fml.rules "$OLD_rules"
     say "note: $FML_HOME_DIR/data and state are never removed"
   fi
 fi

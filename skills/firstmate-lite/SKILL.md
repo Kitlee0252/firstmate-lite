@@ -5,7 +5,10 @@ description: Supervisor playbook for dispatching Orca workers, delivery evidence
 
 # firstmate-lite playbook
 
-Orca owns dispatch, worktrees, receipts, wake-ups and ask/reply. Load the `orchestration` skill (it prints the version-matched Orca guide) for every command; this playbook only adds what the supervisor decides. Read only the reference you need:
+Orca owns dispatch, worktrees, receipts, managed wake-ups and ask/reply.
+In all examples substitute the single quoted executable path printed by `fml cli` for `orca`.
+Stop on failure, keep approvals for dynamic paths, and never run bare orca in an external Linux terminal.
+Load the `orchestration` skill (it prints the version-matched Orca guide) for every command; this playbook only adds what the supervisor decides. Read only the reference you need:
 
 - Registering a project, resolving delivery, briefing or promoting a worker: [references/dispatch.md](references/dispatch.md)
 - A worker reported, a PR/branch is ready, a decision is open, or cleanup is near: [references/landing.md](references/landing.md)

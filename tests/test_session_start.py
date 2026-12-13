@@ -33,7 +33,8 @@ class SessionStart(unittest.TestCase):
         (self.root / "codex").chmod(0o755)
 
     def start(self, client, *args, cwd=None, helper=False, tool=None, sandbox_init=False):
-        dispatch = "orca orchestration worker-start --spec scout --worktree current"
+        cli = "orca-ide" if sys.platform == "linux" else "orca"
+        dispatch = cli + " orchestration worker-start --spec scout --worktree current"
         if client in ("agy", "antigravity"):
             hooks = json.loads((self.home / ".agents/hooks.json").read_text())["firstmate-lite"]
             commands = [hooks["SessionStart"][0]["command"]]
