@@ -782,15 +782,21 @@ def cleanup_candidate(task):
     print("delivery candidate only; cleanup_deferred: ownership_race_unresolved")
 
 
+INVENTORY_BUDGET = 3.0
+
+
 def checkouts():
-    out = []
+    out, deadline = [], time.monotonic() + INVENTORY_BUDGET
     for project, _ in projects():
         out.append(project)
         if not os.path.lexists(os.path.join(project, ".git")):
             continue
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
         try:
             proc = subprocess.run(["git", "-C", project, "worktree", "list", "--porcelain"],
-                                  capture_output=True, text=True, timeout=10)
+                                  capture_output=True, text=True, timeout=left)
         except (OSError, subprocess.TimeoutExpired):
             return None
         found = [real(line[9:]) for line in proc.stdout.splitlines() if line.startswith("worktree ")]
@@ -800,8 +806,10 @@ def checkouts():
     return out
 
 
-def touches_checkout(word, cwd):
-    found = checkouts()
+def touches_checkout(word, cwd, inv):
+    if "found" not in inv:
+        inv["found"] = checkouts()
+    found = inv["found"]
     if found is None:
         return None
     glob = re.search(r"[*?[{]", word)
@@ -814,7 +822,8 @@ def touches_checkout(word, cwd):
     return any(under(base, c) or under(c, base) and (not partial or c.startswith(p)) for c in found)
 
 
-def check_bash(cmd, cwd):
+def check_bash(cmd, cwd, inv=None):
+    inv = {} if inv is None else inv
     locked = holds_lock()
     eff = cwd
     protected = [p for p, _ in projects()]
@@ -839,7 +848,7 @@ def check_bash(cmd, cwd):
             t = [" ".join(t[:end + 1])] + t[end + 1:]
         head = os.path.basename(t[0])
         if head in SHELL_RUNNERS and len(t) >= 3 and re.fullmatch("-[a-z]*c", t[1]):
-            check_bash(t[2], eff)
+            check_bash(t[2], eff, inv)
         if head == "cd" and len(t) > 1:
             eff = real(t[1], eff)
             continue
@@ -948,7 +957,7 @@ def check_bash(cmd, cwd):
             if under(p, str(HOME)):
                 deny(f"{w} is part of the supervisor's own contract, not its data/ or state/; change it through the repo, not the session.")
             if head in ("rm", "rmdir", "mv"):
-                hit = touches_checkout(w, eff)
+                hit = touches_checkout(w, eff, inv)
                 if hit is None:
                     deny("hard rule 3: worktree inventory unavailable; retain the files")
                 if hit:

@@ -19,13 +19,13 @@ New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,439 bytes larger
 | Step | Bytes | ~Tokens |
 | --- | ---: | ---: |
 | Old prototype, first dispatch (core + global + dispatch + policies + delivery refs) | 15,033 B | ~5,941 |
-| **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 11,579 B | ~2,896 |
-| firstmate-lite playbook, all four files | 17,524 B | ~4,382 |
+| **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 11,746 B | ~2,937 |
+| firstmate-lite playbook, all four files | 17,850 B | ~4,463 |
 | `/stow` (loaded only when invoked) | 2,405 B | ~602 |
 | `/bearings` (loaded only when invoked) | 1,857 B | ~465 |
 | `/ahoy` (loaded only when invoked) | 982 B | ~246 |
 | `/quiet` (loaded only when invoked) | 1,134 B | ~284 |
-| `/afk` (loaded only when invoked) | 2,424 B | ~606 |
+| `/afk` (loaded only when invoked) | 2,454 B | ~614 |
 | `/lavish-url` (loaded only when invoked) | 2,574 B | ~644 |
 | `/update-lite` (loaded only when invoked) | 1,769 B | ~443 |
 
@@ -34,7 +34,7 @@ New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,439 bytes larger
 | Component | Bytes |
 | --- | ---: |
 | Old prototype `pm.py` + `ledger.py` + `upstream.py` (leases, sqlite, 5 hooks, modes) | 39,895 |
-| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `install.sh` + `upstream.py` (session lock, installer, upstream diff) | 98,672 |
+| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `install.sh` + `upstream.py` (session lock, installer, upstream diff) | 101,041 |
 
 ## Measured first-turn tokens (prototype session, claude-opus-5-5, tools off)
 

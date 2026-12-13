@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import shutil
+import time
 
 from helpers import FML, run
 from test_guard import GuardBase
@@ -162,6 +164,34 @@ esac
         self.denied(self.hook("pretool", payload, env=broken), "inventory unavailable")
         self.git("checkout", "--detach", "-q", wt=True)
         self.check()
+
+    def test_rm_inventory_read_once_per_command_and_time_bounded(self):
+        projects = [self.proj]
+        for name in ("p2", "p3"):
+            proj = self.t / name
+            run(["git", "init", "-q", "-b", "main", str(proj)], env=self.env, check=True)
+            run(["git", "-C", str(proj), "commit", "-q", "--allow-empty", "-m", "x"], env=self.env, check=True)
+            run(["git", "-C", str(proj), "worktree", "add", "-qb", "topic", str(self.t / f"{name}-wt")],
+                env=self.env, check=True)
+            projects.append(proj)
+        (self.home / "data/captain.md").write_text(
+            "## Projects\n" + "".join(f"{p} | local-only | off\n" for p in projects))
+        shim, calls = self.t / "shim", self.t / "gitcalls"
+        shim.mkdir()
+        (shim / "git").write_text(f"""#!/bin/sh
+case "$*" in *"worktree list"*) echo x >> "{calls}"; [ -n "$SLOW" ] && exec sleep "$SLOW";; esac
+exec "{shutil.which('git')}" "$@"
+""")
+        (shim / "git").chmod(0o755)
+        self.env["PATH"] = f"{shim}:{self.env['PATH']}"
+        safe = " ".join(str(self.t / n) for n in ("a", "b", "c"))
+        self.allowed(self.bash(f"rm -rf {safe}; rmdir {self.t}/d; sh -c 'mv {self.t}/e {self.t}/f'"))
+        self.assertEqual(calls.read_text().count("x"), 3)
+        self.denied(self.bash(f"rm -rf {safe} {self.t}/p3-wt/src"), "hard rule 3")
+        self.env["SLOW"] = "5"
+        start = time.monotonic()
+        self.denied(self.bash(f"rm -rf {safe}"), "inventory unavailable")
+        self.assertLess(time.monotonic() - start, 7)
 
     def test_t2f_live_target_not_tracking_ref(self):
         self.remote()

@@ -9,7 +9,8 @@
 
 ## Supervision mode
 
-Use `fml status` for read-only coverage on restart, before dispatch and when uncertain.
+Read the `supervision=` line from `fml context` on restart, before dispatch and when uncertain.
+`fml status` is the operator's manual read-only Run summary for external or degraded mode; it needs an approval, so run it only when the captain asks.
 Only `supervision=managed` supports ending a turn in expectation of native wakes.
 In external or degraded mode, require explicit authorization for manual supervision, tell the captain the next interaction must advance the work, and suspend unattended and away supervision.
 A lost connection, missing activity or partial result proves neither exit nor absence.
