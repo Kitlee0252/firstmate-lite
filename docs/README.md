@@ -36,9 +36,9 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
 ## 几点说明
 
 - Claude 和 Codex 的 SessionStart 钩子注入 `fml context`，其他钩子负责拦截和记录操作。
-- agy 首次启动时，先审核 `.agents/hooks.json` 并在客户端信任主管目录。安装器不会代写用户级信任设置。SessionStart 会尝试取锁并注入上下文，PreToolUse 检查命令和原生子代理调用，Stop 检查监听进程。agy 没有安装记录用户指令和派发的两类钩子，需自行核对待办。实测范围见 [TESTS.md](TESTS.md#sessionstart-probes)。
+- agy 首次启动时，先审核 `.agents/hooks.json` 并在客户端信任主管目录。安装器不会代写用户级信任设置。SessionStart 会尝试取锁并注入上下文，PreToolUse 检查命令和原生子代理调用，Stop 检查监听进程。agy 没有安装记录派发的钩子，需自行核对待办。实测范围见 [TESTS.md](TESTS.md#sessionstart-probes)。
 - 首次使用 Codex 时，先确认 `fml` 在 PATH 上，自定义目录须导出 `FML_HOME`。
-  在 Orca 终端运行 `fml codex -- --model gpt-6.3-astra`，核对并信任主管目录和 `.codex/hooks.json` 的六条命令（五类事件），再重启一次。
+  在 Orca 终端运行 `fml codex -- --model gpt-6.3-astra`，核对并信任主管目录和 `.codex/hooks.json` 的五条命令（四类事件），再重启一次。
   用 `/hooks` 确认它们已启用，更新命令后重新审核。
   跳过审核会失去自动注入、拦截和记录，直接运行 `codex exec` 也不能代替首次信任。
   直接运行 `codex` 时，若钩子能沿父进程链找到独立的 Codex 会话，就会自动取锁。共享后台服务可同时服务多个会话，钩子无法据此识别独立会话的 PID，会保持只读。`fml codex` 会自动加 `--no-daemon`。
@@ -51,7 +51,7 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
   派发、收取消息和回复等操作仍可能要求批准。
   安装器保留手改规则，不改用户级 Codex 配置。
 - 只有一个监听，且不靠主管去装：Orca 在 Worker 完成、提问、升级（worker 丢失/退出）以及 worker 停在权限/人工提示上时唤醒主管（已实测，见 [TESTS.md](TESTS.md)），主管不轮询。其中一个缺口是“worker 活着但长时间没动静”：Orca 没有这个事件，所以 `fml` 启动主管时自己拉起一个脱离终端的监听（任何 harness 都适用）：它读本会话和待办记录中的 Orca run，自己发现所有未结束的派发，某个派发超过 `FML_STALL_SECS`（默认 600 秒）没有动静就向主管自己的 Orca 终端键入一行 `[fml watch]`，由主管读 `worker-show` 判断（健康的长等待保持沉默）；主管进程一退出它就退出，重启 `fml` 会拉起新的、自动接管已有派发。Claude、Codex 和 agy 的 SessionStart 钩子会为持锁会话启动监听，Stop 钩子会重启已退出的监听。
-- Claude 和 Codex 的钩子强制规则（[实测范围](TESTS.md#live-codex-verification)）：无锁会话不能派发/指挥/落地/清理；主管不能编辑项目或自己的合约文件（例外只能由船长自己运行 `! fml allow-edit <绝对路径>`）；主管不能运行改变状态的 git/gh；落地指令（单行 `Land ...`）离席时一律拒绝，非 `yolo` 项目需 24 小时内最近一条点名该分支、PR 号（`PR2`/`PR 2`/`PR #2`/`#2`）或 PR URL 的船长消息里包含未被否定的合并动词（`合并`/`并入`/`merge`/`land`，允许附带其他说明，`state/captain-log.md` 由钩子记录），并实时执行 `fml verify ready`；每次 `worker-start` 由钩子写入 `data/backlog.md`；`orca worktree rm` 只允许干净且满足以下任一条件的工作树：HEAD 已并入本地 `main`/`master`、可达非 `no-mistakes` 镜像的远程跟踪分支，或匹配/包含于 `origin` 上已合入 PR 的 `headRefOid`（查询出错一律拒绝），`--force` 一律拒绝。
+- Claude 和 Codex 的钩子强制规则（[实测范围](TESTS.md#live-codex-verification)）：无锁会话不能派发/指挥/落地/清理；主管不能编辑项目或自己的合约文件（例外只能由船长自己运行 `! fml allow-edit <绝对路径>`）；主管不能运行改变状态的 git/gh；落地指令（单行 `Land ...`）实时执行 `fml verify ready` 核验准确提交与绿灯状态，离席（`state/afk.md` 存在）时拒绝 `local-only` 落地但放行绿灯 PR 供主管按离席原话判断；钩子不解析或扫描船长原话和简报文本（不写 `state/captain-log.md`），是否构成明确批准由主管按硬规则 2 判断（与原版 Firstmate 一致）；每次 `worker-start` 由钩子写入 `data/backlog.md`；`orca worktree rm` 只允许干净且满足以下任一条件的工作树：HEAD 已并入本地 `main`/`master`、可达非 `no-mistakes` 镜像的远程跟踪分支，或匹配/包含于 `origin` 上已合入 PR 的 `headRefOid`（查询出错一律拒绝），`--force` 一律拒绝。
 - `/lavish-url` 同样没有后台接收，批注要在主管会话里交回。
 - 卸载原地安装时，在仓库根目录运行 `./install.sh --home "$PWD" --uninstall`，保留私有数据。
 - 信任目录：Claude 只有在目录被信任后才会应用项目白名单（`settings.json` 的 `permissions.allow`）。第一次交互式运行 `fml` 时，Claude 会询问是否信任该文件夹，选信任一次即可；在此之前，无头运行（`fml -- -p ...`）会忽略白名单（日志里会出现 “Ignoring ... permissions.allow entries”）。`install.sh` 不会去写 `~/.claude.json`，请先交互式启动一次 `fml` 完成信任。

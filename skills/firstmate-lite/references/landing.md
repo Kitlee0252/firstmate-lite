@@ -22,10 +22,9 @@ Check the actual diff against the delivery rules in [dispatch.md](dispatch.md).
 Verify pipeline evidence for the reviewed head separately whenever no-mistakes applies, including when an internal-only brief grew in scope.
 A green PR alone cannot prove that the pipeline ran.
 Run `fml verify ready DIR BASE BRANCH SHA [URL]` with the absolute registered clone, reviewed full head and, for GitHub, the full PR URL.
-Absent checks, drafts, stale heads and ambiguous evidence require an attended decision.
-For approval ask the captain to confirm with a landing verb (`merge`, `land`, `合并`, `并入`) naming the branch, PR number (`PR2`, `PR 2`, `PR #2`, `#2`) or PR URL; surrounding text is allowed.
-The hook checks that the latest naming message within 24 hours has an unnegated landing verb (or the exact project's standing `yolo` waiver); reading intent remains supervisor judgment.
-Never act while away.
+Absent or red checks, drafts, stale heads and ambiguous evidence require an attended decision and never proceed while away.
+Approval is supervisor judgment under Hard rule 2 (the captain's explicit word naming the PR or branch, or the project's standing `yolo` waiver for green in-scope work); no hook, parser, or keyword classifier reads the captain's words or briefs.
+While `state/afk.md` exists, a PR green at its live head is not refused by the guard (whether the captain's away words cover it is the supervisor's reading), while local-only landing always waits for the captain's return (enforced by the guard).
 
 Only after review send the original worker a single-line body `Land DIR BASE BRANCH SHA [URL]`, quoting paths with spaces.
 Include the meaning of that order in the original ship brief.

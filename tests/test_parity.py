@@ -115,9 +115,9 @@ class Parity(GuardBase):
         self.allowed(self.bash("orca orchestration check --peek"))
         self.lock(os.getpid())
         for cmd in ("git -C relative branch new", "git -c color.ui=no push", "git fetch", "git branch -D foo -v",
-                    "orca workspace cleanup run", "echo fake >> state/captain-log.md", "rm state/session.lock"):
+                    "orca workspace cleanup run", "echo fake >> state/watch.pid", "rm state/session.lock"):
             self.denied(self.bash(cmd))
-        self.denied(self.tool("Edit", self.home / "state/captain-log.md"))
+        self.denied(self.tool("Edit", self.home / "state/session.lock"))
 
     def test_read_only_session_cannot_change_records_or_invent_approval(self):
         self.lock(self.sleeper.pid)
@@ -134,7 +134,6 @@ class Parity(GuardBase):
         self.lock(os.getpid())
         for spec in ("--spec-file -", "--spec 'ship'", "--spec='Land fm/x'", "--spec-file missing"):
             self.denied(self.bash("orca orchestration worker-start --agent codex " + spec))
-        self.denied(self.bash("orca orchestration reply --id msg_a --body 'merge fm/x'"))
         self.denied(self.bash("orca orchestration send --to dispatch:ctx_a --body 'Land fm/x; now'"))
         self.denied(self.bash("orca orchestration worker-start --agent codex --spec 'Ship\nno edits'"))
         self.denied(self.bash("orca orchestration worker-start --agent codex --spec 'ship\n"
@@ -169,7 +168,7 @@ class Parity(GuardBase):
         self.allowed(self.bash(steer))
         self.denied(self.bash(steer.replace("send", "send --subject promote")), "ship brief")
 
-    def test_local_landing_requires_approved_exact_head_and_durable_proof(self):
+    def test_local_landing_requires_exact_head_present_captain_and_durable_proof(self):
         def git(*args):
             return run(["git", "-C", self.proj, "-c", "user.name=test", "-c", "user.email=t@example.org", *args],
                        env=self.env, check=True).stdout.strip()
@@ -185,20 +184,16 @@ class Parity(GuardBase):
         self.fml("verify", "ready", *args)
         self.fml("verify", "landed", *args, ok=False)
         cmd = f"orca orchestration send --to dispatch:ctx_a --body 'Land {self.proj} main fm/job {sha}'"
-        self.hook("userprompt", {"prompt":"Do not merge fm/job"})
-        self.denied(self.bash(cmd))
-        self.hook("userprompt", {"prompt":"merge fm/other"})
-        self.denied(self.bash(cmd))
-        self.hook("userprompt", {"prompt":"merge fm/job"})
         self.allowed(self.bash(cmd))
+        (self.home / "state/afk.md").write_text("away\n")
+        self.denied(self.bash(cmd), "local-only")
+        (self.home / "state/afk.md").unlink()
         (self.proj / "dirty").touch()
         self.denied(self.bash(cmd), "dirty")
         (self.proj / "dirty").unlink()
         self.denied(self.bash(cmd.replace(sha, "1" * 40)))
         git("merge", "--ff-only", sha)
         self.fml("verify", "landed", *args)
-        self.hook("userprompt", {"prompt":"不要合并 fm/job"})
-        self.denied(self.bash(cmd))
 
     def test_github_review_proof(self):
         run(["git", "-C", self.proj, "init", "-q"], env=self.env, check=True)
@@ -220,8 +215,9 @@ class Parity(GuardBase):
             self.fml("verify", "ready", *args)
             self.fml("verify", "ready", *args[:-1], ok=False)
             cmd = f"orca orchestration send --to dispatch:ctx_a --body 'Land {self.proj} main topic {sha} {args[-1]}'"
-            self.denied(self.bash(cmd), "no matching approval")
+            self.allowed(self.bash(cmd))
         self.env.update(PR=f"{sha} main changed open")
         self.fml("verify", "ready", *args, ok=False)
+        self.denied(self.bash(cmd), "mismatch")
         self.env.update(PR=f"{sha} main topic merged")
         self.fml("verify", "landed", *args)

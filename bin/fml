@@ -7,7 +7,7 @@
 #   fml hold ID TEXT [--until YYYY-MM-DD] | answer ID TEXT [--release]
 #   fml verify ready|landed PROJECT BASE BRANCH SHA [PR_URL]
 #   fml home                   print the supervisor home path
-#   fml hook <event>           harness hook entry (pretool|posttool|userprompt|sessionstart|stop)
+#   fml hook <event>           harness hook entry (pretool|posttool|sessionstart|stop)
 #   fml allow-edit <abs path>  captain only: let the supervisor edit one path (hard rule 1 exception)
 #   (the launcher also starts one stall watcher per session; see bin/fml-guard.py)
 #

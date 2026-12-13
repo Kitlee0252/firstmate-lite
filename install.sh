@@ -101,7 +101,8 @@ man_set() { # $1 key, $2 hash (empty hash removes the key); drops the file when 
   if [ -s "$MAN.new" ]; then mv "$MAN.new" "$MAN"; else rm -f "$MAN.new" "$MAN"; fi
 }
 # Hashes of earlier installer copies that count as "unmodified" for a managed file.
-OLD_settings_json="c3a284d952b7283cb9110cf4500158cc026802dc0b10d82b719778360e833965 c4b5fb21c60a116f6da9bcbdeb793409bc05659a88aab8e76ebee91e2f7a9406 31a6a2a60da607cbc3039f8b337011c459044487b9ccbda98eb5568978a514c4"
+OLD_settings_json="c3a284d952b7283cb9110cf4500158cc026802dc0b10d82b719778360e833965 c4b5fb21c60a116f6da9bcbdeb793409bc05659a88aab8e76ebee91e2f7a9406 31a6a2a60da607cbc3039f8b337011c459044487b9ccbda98eb5568978a514c4 e2ad8c0dd22974f1d7f8451b5519067afd9475c6d932f9d03eaa143671bab6ff"
+OLD_hooks_json="92712c0f34a1dff1b54d63f9b4ae164de4ceee4c97d8768d51c45faa4b970f2c"
 
 sync_managed() { # $1 source, $2 dest, $3 manifest key, $4 previously shipped hashes
   s=$1; d=$2; k=$3; sh=$(hash_of "$s")
@@ -162,7 +163,7 @@ if [ "$uninstall" = 0 ]; then
     sync_managed "$REPO/home/AGENTS.md" "$FML_HOME_DIR/AGENTS.md" AGENTS.md ""
     copy_if_absent "$REPO/home/CLAUDE.md" "$FML_HOME_DIR/CLAUDE.md"
     sync_managed "$REPO/home/.claude/settings.json" "$FML_HOME_DIR/.claude/settings.json" settings.json "$OLD_settings_json"
-    sync_managed "$REPO/home/.codex/hooks.json" "$FML_HOME_DIR/.codex/hooks.json" hooks.json ""
+    sync_managed "$REPO/home/.codex/hooks.json" "$FML_HOME_DIR/.codex/hooks.json" hooks.json "$OLD_hooks_json"
     sync_managed "$REPO/home/.agents/hooks.json" "$FML_HOME_DIR/.agents/hooks.json" agy-hooks.json ""
     sync_managed "$REPO/home/.codex/rules/fml.rules" "$FML_HOME_DIR/.codex/rules/fml.rules" fml.rules ""
     for f in "$REPO"/home/data.example/*; do
@@ -183,7 +184,7 @@ else
     remove_managed "$REPO/home/AGENTS.md" "$FML_HOME_DIR/AGENTS.md" AGENTS.md ""
     remove_copy "$REPO/home/CLAUDE.md" "$FML_HOME_DIR/CLAUDE.md"
     remove_managed "$REPO/home/.claude/settings.json" "$FML_HOME_DIR/.claude/settings.json" settings.json "$OLD_settings_json"
-    remove_managed "$REPO/home/.codex/hooks.json" "$FML_HOME_DIR/.codex/hooks.json" hooks.json ""
+    remove_managed "$REPO/home/.codex/hooks.json" "$FML_HOME_DIR/.codex/hooks.json" hooks.json "$OLD_hooks_json"
     remove_managed "$REPO/home/.agents/hooks.json" "$FML_HOME_DIR/.agents/hooks.json" agy-hooks.json ""
     remove_managed "$REPO/home/.codex/rules/fml.rules" "$FML_HOME_DIR/.codex/rules/fml.rules" fml.rules ""
     say "note: $FML_HOME_DIR/data and state are never removed"

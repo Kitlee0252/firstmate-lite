@@ -50,7 +50,7 @@ Re-verify when a client changes its skill search path. `tests/test_install.py` a
 | --- | --- |
 | `pm.py` (30 KB: leases, sqlite, hooks, modes, doctor, finish) | Dropped. One supervisor, one lock file in `bin/fml`; Orca owns runs/tasks. |
 | `ledger.py` + sqlite notes (per-repo handoff DB) | Dropped. `data/backlog.md` + `/stow` replace it; plain markdown is inspectable and portable across clients. |
-| 5 Claude hooks (SessionStart, PreToolUse, PreCompact, ...) | Replaced by SessionStart, PreToolUse, PostToolUse, UserPromptSubmit and Stop for Claude and Codex. agy has SessionStart, PreToolUse and Stop. |
+| 5 Claude hooks (SessionStart, PreToolUse, PreCompact, ...) | Replaced by SessionStart, PreToolUse, PostToolUse and Stop for Claude and Codex. agy has SessionStart, PreToolUse and Stop. |
 | Global-PM vs project-PM modes | Dropped. Project focus is stated in conversation. |
 | `references/policies.md` (verified per-project conventions) | Moved out of the repo: private, belongs in the captain's `data/captain.md` (a seed was handed to firstmate with the task report). |
 | `workspace/tests/integration.py`, `context.py`, `scenario.jsonl`, `results.jsonl`, `worker-receipt.json`, toolbar PNG | Dropped from the tree (live model/Orca checks); their findings are summarised in `docs/TESTS.md`. |

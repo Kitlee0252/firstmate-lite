@@ -276,13 +276,37 @@ class Install(unittest.TestCase):
             self.assertFalse((self.h / d / "config.toml").exists())
         self.assertFalse((self.fmhome / ".codex/config.toml").exists())
 
-    def test_previous_settings_copy_is_upgraded_to_the_compaction_copy(self):
-        old = (ROOT / "home/.claude/settings.json").read_text()
+    def test_previous_settings_and_codex_hooks_copies_are_upgraded(self):
+        userprompt_block = (
+            '    "UserPromptSubmit": [\n'
+            '      {\n'
+            '        "hooks": [\n'
+            '          {\n'
+            '            "type": "command",\n'
+            '            "command": "command -v fml >/dev/null 2>&1 && fml hook userprompt || true",\n'
+            '            "timeout": 10\n'
+            '          }\n'
+            '        ]\n'
+            '      }\n'
+            '    ],\n'
+        )
+        cur_settings = (ROOT / "home/.claude/settings.json").read_text()
+        prev_settings = cur_settings.replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
+        pre_compact = prev_settings.replace('  "env": {\n    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"\n  },\n', "")
         cfg = self.fmhome / ".claude/settings.json"
         cfg.parent.mkdir(parents=True)
-        cfg.write_text(old.replace('  "env": {\n    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"\n  },\n', ""))
+        for old in (pre_compact, prev_settings):
+            cfg.write_text(old)
+            self.inst()
+            self.assertEqual(cfg.read_text(), cur_settings)
+
+        cur_hooks = (ROOT / "home/.codex/hooks.json").read_text()
+        prev_hooks = cur_hooks.replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
+        hooks = self.fmhome / ".codex/hooks.json"
+        hooks.parent.mkdir(parents=True, exist_ok=True)
+        hooks.write_text(prev_hooks)
         self.inst()
-        self.assertEqual(cfg.read_text(), (ROOT / "home/.claude/settings.json").read_text())
+        self.assertEqual(hooks.read_text(), cur_hooks)
 
     def test_old_settings_copy_is_upgraded_but_a_hand_edited_one_is_kept(self):
         # Reconstruct the SessionStart-only release without requiring Git history.
