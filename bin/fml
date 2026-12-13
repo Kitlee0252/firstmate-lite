@@ -37,8 +37,9 @@ pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 cmd_lock() {
   case "${1:-status}" in
     status)
-      if [ ! -f "$LOCK" ]; then echo "unlocked"; exit 0; fi
+      if [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]; then echo "unlocked"; exit 0; fi
       p=$(lock_pid)
+      if [ -z "$p" ]; then echo "invalid session lock record in $LOCK; run fml lock release after confirming no supervisor is running"; exit 1; fi
       if pid_alive "$p"; then echo "locked: $(cat "$LOCK")"; else echo "unlocked (released: pid ${p:-?} is gone)"; fi ;;
     release) rm -f "$LOCK"; echo "released" ;;
     *) die "usage: fml lock status|release" ;;

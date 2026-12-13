@@ -19,6 +19,7 @@ Open this folder as a local Orca workspace and run `claude` or `codex --no-daemo
 Review the project instructions and hooks before granting trust.
 SessionStart automatically takes the supervisor lock for a verifiable Claude or Codex process.
 Plain `codex` works when embedded. Hooks under a shared Codex server stay read-only because the server outlives individual sessions.
+Codex hooks run outside Seatbelt, so SessionStart and PreToolUse can verify a plain `codex` session. Commands inside Seatbelt cannot run `ps` or `kill -0`. There, `fml context` reports read-only, and `fml hold`, `fml answer` and `fml inbox reply` refuse unless run outside the sandbox. `fml codex` passes its launch record into the sandbox, so prefer it for Codex.
 A second session stays read-only until restarted after the holder exits.
 The launchers `fml claude` and `fml codex` still work and exit with code 75 on contention.
 Use `fml agy` for agy, which has no project hooks.

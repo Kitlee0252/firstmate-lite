@@ -1,6 +1,7 @@
 """Run the installed hook commands under disposable, long-lived harness parents."""
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -38,7 +39,8 @@ class SessionStart(unittest.TestCase):
         """
         if helper:
             args = (script,)
-            script = 'export CLAUDE_CODE_SESSION_ID=test CLAUDE_PID=$$; "$0" -c "$1"; exit'
+            script = ('"$0" -c \'export CLAUDE_CODE_SESSION_ID=test CLAUDE_PID=$$; echo "model=$$"; eval "$1"\' '
+                      '"$0" "$1"; exit')
         proc = subprocess.Popen([self.root / client, "-c", script, self.root / client, *args],
                                 cwd=cwd or self.home, text=True, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -94,7 +96,28 @@ class SessionStart(unittest.TestCase):
         self.assertIn("SESSION: READ-ONLY", outputs)
 
     def test_claude_helper_keeps_model_loop_as_owner(self):
-        self.check_session(self.start("claude", helper=True), True)
+        # Firstmate: a trusted CLAUDE_PID inside a contiguous Claude chain names the session,
+        # not the outermost Claude wrapper.
+        proc = self.start("claude", helper=True)
+        output = self.result(proc)
+        model = int(re.search(r"model=(\d+)", output).group(1))
+        self.assertNotEqual(model, proc.pid)
+        self.assertIn(f"SESSION: holds the supervisor lock (pid {model})", output)
+        self.assertIn("guard=0", output)
+        self.assertEqual(self.lock.read_text().split()[:2], [str(model), "claude"])
+
+    def test_invalid_lock_record_refuses_consistently(self):
+        self.lock.parent.mkdir(parents=True, exist_ok=True)
+        self.lock.write_text("")
+        output = self.check_session(self.start("claude"), False)
+        self.assertIn("invalid session lock record", output)
+        status = run([FML, "lock", "status"], env=self.env)
+        self.assertNotEqual(status.returncode, 0)
+        self.assertIn("invalid session lock record", status.stdout)
+        launch = run([FML, "claude"], env=self.env | {"FML_CLIENT_CMD": "true"})
+        self.assertEqual(launch.returncode, 75)
+        self.assertIn("invalid session lock record", launch.stderr)
+        self.assertEqual(self.lock.read_text(), "")
 
     def test_non_regular_lock_refuses_the_session(self):
         self.lock.mkdir(parents=True)

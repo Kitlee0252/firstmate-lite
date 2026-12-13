@@ -41,7 +41,7 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
   在 Orca 终端运行 `fml codex -- --model gpt-6.3-astra`，核对并信任主管目录和 `.codex/hooks.json` 的六条命令（五类事件），再重启一次。
   用 `/hooks` 确认它们已启用，更新命令后重新审核。
   跳过审核会失去自动注入、拦截和记录，直接运行 `codex exec` 也不能代替首次信任。
-  直接运行 `codex` 时，若钩子能沿父进程链找到独立的 Codex 会话，就会自动取锁。共享后台服务可同时服务多个会话，钩子无法据此识别独立会话的 PID，会保持只读。`fml codex` 会自动加 `--no-daemon`。
+  直接运行 `codex` 时，若钩子能沿父进程链找到独立的 Codex 会话，就会自动取锁。共享后台服务可同时服务多个会话，钩子无法据此识别独立会话的 PID，会保持只读。`fml codex` 会自动加 `--no-daemon`。钩子在 Seatbelt 沙箱外运行，能核对直接运行的 `codex`；沙箱内的命令无法使用 `ps` 和 `kill -0`，因此手动 `fml context` 会显示只读，`fml hold`、`fml answer`、`fml inbox reply` 需在沙箱外执行。`fml codex` 会把启动锁记录传入沙箱，Codex 建议用它启动。
 - skill 只在主管目录内可见（项目级），不会写入 `~/.agents`、`~/.claude`、`~/.codex`、`~/.gemini` 的用户级目录，所以你日常用的原 Firstmate 主目录里的 `/stow`、`/bearings` 等不受影响，普通仓库里也看不到它们。各客户端的发现位置已对照官方文档核实：Claude 读 `.claude/skills`；Codex、agy、Gemini CLI 读 `.agents/skills`。agy 的 `.gemini/skills` 只是用户级位置，不是工作区位置，因此不创建。
 - 契约文件：`AGENTS.md` 在主管目录里是一份真实文件，不是指向仓库的符号链接（Claude 等客户端拒绝加载工作目录之外的 `@AGENTS.md`）。`install.sh` 复制并在 `<home>/.fml-managed` 记录 sha256；`fml` 每次启动时若仓库副本更新且主管目录里的文件仍是安装器原样，就自动刷新；若你手改过，则只警告、不覆盖。skill 仍是符号链接。
 - 权限：`<home>/.claude/settings.json` 带一份窄白名单——只允许 Edit/Write 本目录的 `data/**`、`state/**`，以及 skill 用到的只读命令（`fml context`、`fml lock status`、`orca orchestration run-current|run-show|run-list|task-list|worker-list|worker-show|worker-read|gate-list|dispatch-show`、`orca repo list`、`orca status`、`orca skills get`）。派发、停止、回复等写动词不在其中，仍需批准。`install.sh` 只在该文件仍是旧版安装器原样时才升级它，否则警告。

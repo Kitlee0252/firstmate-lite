@@ -71,9 +71,9 @@ def alive(pid):
 def lock_pid():
     try:
         if LOCK.is_file() and not LOCK.is_symlink():
-            pid = int(LOCK.read_text().split()[0])
-            return pid if pid > 0 else None
-    except (OSError, ValueError, IndexError):
+            field = (LOCK.read_text().split() or [""])[0]
+            return int(field) if re.fullmatch(r"[1-9][0-9]*", field) else None
+    except (OSError, ValueError):
         return None
 
 
@@ -87,9 +87,9 @@ def acquire(pid, harness, force=False):
             raise ValueError("session lock is not a regular file")
         if LOCK.exists() and not force:
             record = LOCK.read_text().strip()
-            owner = int(record.partition(" ")[0])
-            if owner <= 0:
-                raise ValueError("invalid supervisor PID")
+            owner = lock_pid()
+            if owner is None:
+                raise ValueError(f"invalid session lock record in {LOCK}; run fml lock release after confirming no supervisor is running")
             if owner == pid:
                 return record
             try:
@@ -97,7 +97,7 @@ def acquire(pid, harness, force=False):
             except ProcessLookupError:
                 pass  # Only a confirmed dead PID is stale.
             else:
-                raise ValueError(f"supervisor session already active in {HOME} (pid {owner})")
+                raise ValueError(f"supervisor session already active in {HOME} (pid {owner}). Stay read-only there or use --force.")
         stamp = f"{pid} {harness} {int(time.time())}"
         with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as tmp:
             try:

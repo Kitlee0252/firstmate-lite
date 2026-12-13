@@ -109,6 +109,7 @@ class Fml(unittest.TestCase):
             p = self.fml("claude")
             self.assertEqual(p.returncode, 75)
             self.assertIn("already active", p.stderr)
+            self.assertIn("use --force", p.stderr)
             self.assertIn("locked", self.fml("lock", "status").stdout)
             self.assertEqual(self.fml("claude", "--force").returncode, 0)
         finally:
