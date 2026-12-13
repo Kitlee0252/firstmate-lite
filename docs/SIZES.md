@@ -25,7 +25,7 @@ New core is 6.5% of Firstmate's by bytes (15x smaller). It is 1,338 bytes larger
 | `/bearings` (loaded only when invoked) | 1,857 B | ~465 |
 | `/ahoy` (loaded only when invoked) | 982 B | ~246 |
 | `/quiet` (loaded only when invoked) | 1,134 B | ~284 |
-| `/afk` (loaded only when invoked) | 2,297 B | ~575 |
+| `/afk` (loaded only when invoked) | 2,337 B | ~585 |
 | `/lavish-url` (loaded only when invoked) | 2,574 B | ~644 |
 | `/update-lite` (loaded only when invoked) | 1,769 B | ~443 |
 
