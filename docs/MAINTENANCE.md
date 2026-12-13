@@ -9,7 +9,7 @@
    - `skills/update-lite/scripts/upstream.py`: diffs Firstmate against the baseline and maps changes to MAPPING.md.
    - `skills/lavish-url/scripts/*`: sanitising HTML snapshot builder (derived from Firstmate's `fm-lavish-url.py`, MIT; see `assets/lavish/LICENSE`).
 2. `home/AGENTS.md` carries common policy. Trusted Claude, Codex and agy hooks enforce the harness-specific checks in [MAPPING.md](MAPPING.md).
-3. `home/AGENTS.md` stays below 3,400 bytes (`tests/test_core_size.py`). Prefer pruning to appending. Safety rules in it are pinned by a test that greps for their key phrases.
+3. `home/AGENTS.md` stays below 3,500 bytes (`tests/test_core_size.py`). Prefer pruning to appending. Safety rules in it are pinned by a test that greps for their key phrases.
 4. Personal content (captain preferences, project names, delivery modes) never enters tracked files; `tests/test_core_size.py` greps for known private terms. Defaults are templates in `home/data.example/`.
 5. Command skill descriptions must keep the guard ("ONLY in a session whose AGENTS.md declares the firstmate-lite supervisor", "Never in ordinary coding sessions") so they cannot hijack ordinary sessions.
 
@@ -17,7 +17,7 @@
 
 1. `python3 skills/update-lite/scripts/upstream.py` (local checkout since `source.json`'s `firstmate` SHA) or `--remote` (public upstream main since `upstreamMain`).
 2. Read the output: `kept` rows need a human or worker decision; `orca`/`dropped` are informational; `UNMAPPED` means upstream grew something new, so add a MAPPING.md row (kept/orca/dropped plus a one-line reason).
-3. Port deliberately: edit the lite equivalent, keep the core below 3,400 bytes, regenerate `docs/SIZES.md` (`python3 tests/measure.py --write`) and run `tests/run.sh`.
+3. Port deliberately: edit the lite equivalent, keep the core below 3,500 bytes, regenerate `docs/SIZES.md` (`python3 tests/measure.py --write`) and run `tests/run.sh`.
 4. Update PARITY.md and MAPPING.md for the decisions.
    Only after tests pass advance the reviewed targets in `source.json` (`firstmate` for local HEAD, `upstreamMain` for public main) and `reviewed`.
    Never auto-apply upstream text.
