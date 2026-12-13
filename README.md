@@ -5,7 +5,7 @@ It delegates coding tasks to Orca workers, tracks open work across sessions and 
 
 ## Install in this checkout
 
-Use a Unix shell with Git, Python 3.10+, Orca with its CLI, and Claude Code or Codex CLI.
+Use a Unix shell with Git, Python 3.10+, Orca with its CLI, and Claude Code, Codex CLI or Antigravity CLI (agy).
 From the checkout root, put the launcher on your PATH so client hooks can find it.
 
 ```sh
@@ -15,16 +15,18 @@ export PATH="$HOME/.local/bin:$PATH"
 fml home
 ```
 
-Open this folder as a local Orca workspace and run `claude` or `codex --no-daemon`.
+Open this folder as a local Orca workspace and run `claude`, `codex --no-daemon` or `agy`.
 Review the project instructions and hooks before granting trust.
-SessionStart automatically takes the supervisor lock for a verifiable Claude or Codex process.
+SessionStart automatically takes the supervisor lock for a verifiable Claude, embedded Codex or agy process.
 Plain `codex` works when embedded. Hooks under a shared Codex server stay read-only because the server outlives individual sessions.
 Inside macOS Seatbelt, both an embedded Codex session and `fml codex` can run `fml context`, `fml hold`, `fml answer` and `fml inbox reply` without leaving the sandbox.
 When process probes are restricted, the guard checks the caller's ancestry through macOS `proc_pidinfo`.
 Copying a lock record or setting environment variables cannot put a different session or worker under the live owner PID. If the kernel cannot confirm ownership, the command stays read-only.
 A second session stays read-only until restarted after the holder exits.
-The launchers `fml claude` and `fml codex` still work and exit with code 75 on contention.
-Use `fml agy` for agy, which has no project hooks.
+The launchers `fml claude`, `fml codex` and `fml agy` exit with code 75 on contention.
+For agy, review `.agents/hooks.json` and trust the workspace in the CLI. The installer leaves user trust settings alone.
+agy injects context at SessionStart, checks commands and native delegation at PreToolUse and checks the watcher at Stop.
+Only Claude and Codex hooks automatically record prompts and worker starts.
 The optional status button uses the checkout containing `orca-plugin/fml-button` and runs `./bin/fml` there.
 
 ## Home layout

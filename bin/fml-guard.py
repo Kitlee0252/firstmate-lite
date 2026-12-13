@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
+# Adapted from Firstmate (Kun Chen, MIT), bin/fm-{session-lock-lib,agy-process-lib,
+# sessionstart-agy,arm-pretool-check,cd-pretool-check,subagent-pretool-check}.sh.
 """fml-guard: the deterministic half of firstmate-lite, enforced by code instead of by the model.
 
 Run through `fml` (`fml hook <event>`, and the home watcher `fml` starts at launch). Stdlib only.
 
-  hook pretool       PreToolUse   deny by exit 2 + stderr (Claude, Codex): session lock, project edits,
+  hook pretool       PreToolUse   deny by exit 2 + stderr (Claude, Codex) or JSON on stdout (--agy):
+                                  session lock, project edits,
                                   merge/publish, worktree teardown safety, landing without the captain's word
   hook posttool      PostToolUse  record every worker-start in data/backlog.md
   hook userprompt    UserPromptSubmit  append the captain's words to state/captain-log.md
@@ -128,7 +131,7 @@ def harness_name(command, args):
             raise ValueError("shared Codex server has no session PID here. Use codex --no-daemon or fml codex")
         return "codex"
     if Path(command).name not in ("fml", "sh", "bash", "zsh", "dash", "env", "timeout"):
-        raise ValueError("cannot identify a Claude or Codex session")
+        raise ValueError("cannot identify a Claude, Codex or agy session")
 
 
 CODEX_SWITCHES = ("--no-daemon", "--yolo", "--search", "--full-auto", "--oss",
@@ -158,6 +161,17 @@ def process_field(pid, field):
     return result.stdout.strip()
 
 
+def agy_process(pid, command):
+    name = Path(command).name
+    if name in ("agy", "antigravity"):
+        return True
+    if name != "exe" or sys.platform != "linux":
+        return False
+    # Only the Linux sandbox init uses this generic name. Inspect argv[0] alone.
+    argv0 = Path(os.fsdecode(Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0", 1)[0]))
+    return argv0.name == "agy" or "antigravity-cli" in argv0.parts
+
+
 def session_owner():
     # Adapted from Firstmate's fm-session-lock-lib.sh (Kun Chen, MIT).
     # Use the nearest Codex, or the outermost contiguous Claude process
@@ -171,6 +185,18 @@ def session_owner():
         parent, command = process_field(pid, "ppid=,comm=").split(None, 1)
         if claude and "claude" not in command.lower():
             break
+        if agy_process(pid, command):
+            # Skip a command sandbox init only while its direct parent is also verified agy.
+            while Path(command).name == "exe" and int(parent) > 1:
+                candidate = int(parent)
+                try:
+                    parent, command = process_field(candidate, "ppid=,comm=").split(None, 1)
+                    if not agy_process(candidate, command):
+                        break
+                except (OSError, ValueError):
+                    break
+                pid = candidate
+            return pid, "agy"
         name = harness_name(command, process_field(pid, "args=").split())
         if name == "claude":
             claude = pid
@@ -183,7 +209,7 @@ def session_owner():
         pid = int(parent)
     if claude:
         return claude, "claude"
-    raise ValueError("cannot identify a Claude or Codex session")
+    raise ValueError("cannot identify a Claude, Codex or agy session")
 
 
 def session_start():
@@ -269,6 +295,9 @@ def projects():
 
 
 def deny(why):
+    if sys.argv[1:] == ["hook", "pretool", "--agy"]:
+        print(json.dumps({"decision": "deny", "reason": why}))
+        sys.exit(0)
     sys.stderr.write(f"fml guard: {why}\n")
     sys.exit(2)
 
@@ -599,6 +628,20 @@ def check_bash(cmd, cwd):
                 deny(f"{w} is part of the supervisor's own contract, not its data/ or state/; change it through the repo, not the session.")
         if not writes and head in ("sed", "perl") and any(under(real(a, eff), pr) for a in t[1:] if not a.startswith("-") for pr in protected) and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:]):
             deny("hard rule 1: in-place edit of a project file.")
+
+
+def agy_pretool(payload):
+    call = payload.get("toolCall") or {}
+    tool = call.get("name") or payload.get("tool_name") or payload.get("toolName")
+    args = call.get("args") or {}
+    if tool in ("invoke_subagent", "define_subagent"):
+        deny("Dispatch an Orca worker instead of a native subagent.")
+    if not tool or tool in ("run_command", "bash", "Bash"):
+        command = (args.get("CommandLine") or args.get("command")
+                   or (payload.get("toolInput") or {}).get("command")
+                   or (payload.get("tool_input") or {}).get("command"))
+        if isinstance(command, str) and command:
+            check_bash(command, args.get("Cwd") or payload.get("cwd") or os.getcwd())
 
 
 def pretool(payload):
@@ -980,12 +1023,23 @@ def main(argv):
         return ensure()
     if cmd == "hook" and len(argv) > 2:
         ev = argv[2]
+        agy = argv[3:] == ["--agy"]
+        if agy and ev == "sessionstart":
+            # bin/fml already claimed before producing this context.
+            context = sys.stdin.read()
+            if holds_lock():
+                ensure(lock_pid())
+            print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": context}}]} if context else {}))
+            return
         try:
             payload = json.loads(sys.stdin.read() or "{}")
         except ValueError:
             return  # malformed transport fails open, like Firstmate's hooks
         if ev == "pretool":
-            pretool(payload)
+            if agy:
+                agy_pretool(payload)
+            else:
+                pretool(payload)
         elif ev == "posttool":
             posttool(payload)
         elif ev == "userprompt":

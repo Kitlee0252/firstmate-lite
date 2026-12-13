@@ -16,6 +16,7 @@
 #                                    plus the guard hooks that enforce the deterministic rules in code, and
 #                                    env CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000: native auto-compaction at ~200k)
 #   <FML_HOME>/.codex/hooks.json     managed copy of the same hooks for Codex
+#   <FML_HOME>/.agents/hooks.json    managed agy SessionStart, PreToolUse and Stop hooks
 #   <FML_HOME>/.codex/rules/fml.rules Codex rules for read-only Orca queries
 #   <FML_HOME>/CLAUDE.md             copied if absent
 #   <FML_HOME>/.fml-managed          sha256 of each managed copy; a hand-edited copy is never
@@ -162,6 +163,7 @@ if [ "$uninstall" = 0 ]; then
     copy_if_absent "$REPO/home/CLAUDE.md" "$FML_HOME_DIR/CLAUDE.md"
     sync_managed "$REPO/home/.claude/settings.json" "$FML_HOME_DIR/.claude/settings.json" settings.json "$OLD_settings_json"
     sync_managed "$REPO/home/.codex/hooks.json" "$FML_HOME_DIR/.codex/hooks.json" hooks.json ""
+    sync_managed "$REPO/home/.agents/hooks.json" "$FML_HOME_DIR/.agents/hooks.json" agy-hooks.json ""
     sync_managed "$REPO/home/.codex/rules/fml.rules" "$FML_HOME_DIR/.codex/rules/fml.rules" fml.rules ""
     for f in "$REPO"/home/data.example/*; do
       copy_if_absent "$f" "$FML_HOME_DIR/data/$(basename "$f")"
@@ -182,6 +184,7 @@ else
     remove_copy "$REPO/home/CLAUDE.md" "$FML_HOME_DIR/CLAUDE.md"
     remove_managed "$REPO/home/.claude/settings.json" "$FML_HOME_DIR/.claude/settings.json" settings.json "$OLD_settings_json"
     remove_managed "$REPO/home/.codex/hooks.json" "$FML_HOME_DIR/.codex/hooks.json" hooks.json ""
+    remove_managed "$REPO/home/.agents/hooks.json" "$FML_HOME_DIR/.agents/hooks.json" agy-hooks.json ""
     remove_managed "$REPO/home/.codex/rules/fml.rules" "$FML_HOME_DIR/.codex/rules/fml.rules" fml.rules ""
     say "note: $FML_HOME_DIR/data and state are never removed"
   fi

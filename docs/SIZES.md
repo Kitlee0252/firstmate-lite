@@ -20,7 +20,7 @@ New core is 6.4% of Firstmate's by bytes (16x smaller). It is 1,299 bytes larger
 | --- | ---: | ---: |
 | Old prototype, first dispatch (core + global + dispatch + policies + delivery refs) | 15,033 B | ~5,941 |
 | **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 11,414 B | ~2,855 |
-| firstmate-lite playbook, all four files | 13,740 B | ~3,437 |
+| firstmate-lite playbook, all four files | 13,937 B | ~3,486 |
 | `/stow` (loaded only when invoked) | 2,405 B | ~602 |
 | `/bearings` (loaded only when invoked) | 1,857 B | ~465 |
 | `/ahoy` (loaded only when invoked) | 982 B | ~246 |
@@ -34,7 +34,7 @@ New core is 6.4% of Firstmate's by bytes (16x smaller). It is 1,299 bytes larger
 | Component | Bytes |
 | --- | ---: |
 | Old prototype `pm.py` + `ledger.py` + `upstream.py` (leases, sqlite, 5 hooks, modes) | 39,895 |
-| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `install.sh` + `upstream.py` (session lock, installer, upstream diff) | 71,196 |
+| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `install.sh` + `upstream.py` (session lock, installer, upstream diff) | 74,501 |
 
 ## Measured first-turn tokens (prototype session, claude-opus-5-5, tools off)
 

@@ -26,19 +26,26 @@ class SessionStart(unittest.TestCase):
         self.env = clean_env(HOME=self.root, FML_HOME=self.home,
                              PATH=f"{self.root}/.local/bin:{os.environ['PATH']}")
         run([INSTALL, "--home", self.home], env=self.env, check=True)
-        for client in ("claude", "agy"):
+        for client in ("claude", "agy", "antigravity", "gemini", "exe"):
             (self.root / client).symlink_to("/bin/bash")
         # Like node running codex.js: the interpreter's argv carries only Codex's own args.
         (self.root / "codex").write_text('#!/bin/bash\neval "$STUB_SCRIPT"\n')
         (self.root / "codex").chmod(0o755)
 
-    def start(self, client, *args, cwd=None, helper=False, tool=None):
-        config = ".codex/hooks.json" if client == "codex" else ".claude/settings.json"
-        hooks = json.loads((self.home / config).read_text())["hooks"]
-        commands = [h["command"] for h in hooks["SessionStart"][0]["hooks"]]
-        pretool = hooks["PreToolUse"][0]["hooks"][0]["command"]
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {
-            "command": "orca orchestration worker-start --spec scout --worktree current"}})
+    def start(self, client, *args, cwd=None, helper=False, tool=None, sandbox_init=False):
+        dispatch = "orca orchestration worker-start --spec scout --worktree current"
+        if client in ("agy", "antigravity"):
+            hooks = json.loads((self.home / ".agents/hooks.json").read_text())["firstmate-lite"]
+            commands = [hooks["SessionStart"][0]["command"]]
+            pretool, = [h["command"] for group in hooks["PreToolUse"]
+                        if re.fullmatch(group["matcher"], "run_command") for h in group["hooks"]]
+            payload = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": dispatch}}})
+        else:
+            config = ".codex/hooks.json" if client == "codex" else ".claude/settings.json"
+            hooks = json.loads((self.home / config).read_text())["hooks"]
+            commands = [h["command"] for h in hooks["SessionStart"][0]["hooks"]]
+            pretool = hooks["PreToolUse"][0]["hooks"][0]["command"]
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": dispatch}})
         # Only pass the dispatch to PreToolUse. The test never invokes Orca.
         script = """
             printf '%s' '{"hook_event_name":"SessionStart","source":"startup"}' | sh -c "$START"
@@ -47,6 +54,9 @@ class SessionStart(unittest.TestCase):
             read -r done
             if [ "$done" = run ]; then sh -c "$TOOL"; fi
         """
+        if sandbox_init:
+            args = (self.root / "exe", script)
+            script = 'bash -c \'exec -a agy "$1" -c "$2"\' sh "$1" "$2"; exit'
         if helper:
             args = (script,)
             script = ('"$0" -c \'export CLAUDE_CODE_SESSION_ID=test CLAUDE_PID=$$; echo "model=$$"; eval "$1"\' '
@@ -154,8 +164,51 @@ class SessionStart(unittest.TestCase):
 
     def test_outside_home_and_unsupported_client_never_claim(self):
         self.check_session(self.start("claude", cwd=self.root), False)
-        self.check_session(self.start("agy"), False)
+        self.check_session(self.start("gemini"), False)
+        self.check_session(self.start("exe", "agy"), False)
+        self.assertEqual(self.result(self.start("agy", cwd=self.root)).splitlines()[0], "{}")
         self.assertFalse(self.lock.exists())
+
+    def test_agy_project_hooks_claim_inject_and_deny_second_session(self):
+        first = self.start("antigravity", cwd=self.home / ".agents")
+        context, status = self.result(first).splitlines()
+        message = json.loads(context)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn(f"SESSION: holds the supervisor lock (pid {first.pid})", message)
+        self.assertIn("data/captain.md", message)
+        self.assertEqual(status, "guard=0")
+        stamp = self.lock.read_text()
+        self.assertEqual(stamp.split()[:2], [str(first.pid), "agy"])
+        context, denial, status = self.result(self.start("agy")).splitlines()
+        self.assertIn("SESSION: READ-ONLY", json.loads(context)["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual(json.loads(denial)["decision"], "deny")
+        self.assertIn("does not hold the supervisor lock", json.loads(denial)["reason"])
+        self.assertEqual(status, "guard=0")
+        self.assertEqual(self.lock.read_text(), stamp)
+        self.finish(first)
+        fresh = self.start("agy")
+        self.assertIn(f"holds the supervisor lock (pid {fresh.pid})", self.result(fresh))
+        self.assertEqual(self.lock.read_text().split()[:2], [str(fresh.pid), "agy"])
+
+    def test_agy_pretool_variants_and_stop(self):
+        for payload in ({"toolCall": {"name": "bash", "args": {"command": "git push"}}},
+                        {"toolCall": {"args": {"CommandLine": "git push"}}},
+                        {"toolName": "Bash", "toolInput": {"command": "git push"}},
+                        {"tool_name": "Bash", "tool_input": {"command": "git push"}},
+                        {"toolCall": {"name": "invoke_subagent", "args": {}}},
+                        {"toolCall": {"name": "define_subagent", "args": {}}}):
+            p = subprocess.run([FML, "hook", "pretool", "--agy"], input=json.dumps(payload), text=True,
+                               capture_output=True, cwd=self.home, env=self.env, check=True)
+            self.assertEqual(p.stderr, "")
+            self.assertEqual(json.loads(p.stdout)["decision"], "deny")
+        hooks = json.loads((self.home / ".agents/hooks.json").read_text())["firstmate-lite"]
+        run(["sh", "-c", hooks["Stop"][0]["command"]], cwd=self.home, env=self.env, check=True)
+        self.assertFalse(self.lock.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux agy sandbox init")
+    def test_agy_sandbox_init_anchors_on_live_parent(self):
+        proc = self.start("agy", sandbox_init=True)
+        self.assertIn(f"holds the supervisor lock (pid {proc.pid})", self.result(proc))
+        self.assertEqual(self.lock.read_text().split()[:2], [str(proc.pid), "agy"])
 
     @unittest.skipUnless(sys.platform == "darwin", "Seatbelt is macOS-specific")
     def test_autolocked_session_in_seatbelt_can_use_context_and_records(self):

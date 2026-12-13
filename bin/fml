@@ -14,6 +14,7 @@
 # Env: FML_HOME (default initialized checkout, then ~/home/projects/firstmate-lite), FML_HARNESS (default claude),
 #      FML_CLIENT_CMD (override the harness command; used by tests),
 #      FML_COMPACT_TOKENS (auto-compaction size for the claude and codex primary, default 200000).
+# agy context adapter adapted from Firstmate bin/fm-sessionstart-agy.sh (Kun Chen, MIT).
 set -u
 
 me=$0; while [ -L "$me" ]; do l=$(readlink "$me"); case $l in /*) me=$l ;; *) me=$(dirname "$me")/$l ;; esac; done
@@ -182,7 +183,18 @@ case "${1:-}" in
   context) shift; cmd_context "$@" ;;
   lock) shift; cmd_lock "$@" ;;
   home) echo "$HOME_DIR" ;;
-  hold|answer|inbox|verify|hook|ensure|watch) guard "$@" ;;
+  hook)
+    if [ "${3:-}" = --agy ]; then
+      # agy can run hooks from the project root or its .agents directory.
+      if [ . -ef "$HOME_DIR/.agents" ]; then cd .. || exit 1; fi
+      if [ "${2:-}" = sessionstart ]; then
+        [ . -ef "$HOME_DIR" ] || { echo '{}'; exit 0; }
+        cmd_context --hook | guard "$@"
+        exit $?
+      fi
+    fi
+    guard "$@" ;;
+  hold|answer|inbox|verify|ensure|watch) guard "$@" ;;
   allow-edit) shift; case "$#:${1:-}" in 1:/*) ;; *) die "usage: fml allow-edit <absolute path>" ;; esac
     mkdir -p "$HOME_DIR" && echo "$1" >> "$HOME_DIR/.fml-exceptions" && echo "supervisor may edit $1 (listed in $HOME_DIR/.fml-exceptions)" ;;
   -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;

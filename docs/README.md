@@ -18,7 +18,7 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
 
 ## 日常使用
 
-1. 在 Orca 里打开主管目录（用 `fml home` 查看）的终端。信任项目钩子后，直接运行 `claude` 或 `codex --no-daemon`。SessionStart 会在显示上下文前自动取锁，第二个会话保持只读。持锁进程退出后，新会话可自动接管。也可继续用 `fml claude`、`fml codex`，启动器遇到活动锁会以退出码 75 拒绝启动。agy 没有项目钩子，须用 `fml agy`。
+1. 在 Orca 里打开主管目录（用 `fml home` 查看）的终端。信任项目钩子后，直接运行 `claude`、`codex --no-daemon` 或 `agy`。SessionStart 会在显示上下文前自动取锁，第二个会话保持只读。持锁进程退出后，新会话可自动接管。也可继续用 `fml claude`、`fml codex` 或 `fml agy`，启动器遇到活动锁会以退出码 75 拒绝启动。
 2. 直接说要做什么。项目就是你在对话里点名的那个，不再区分“全局 PM”和“项目 PM”。主管自己不改项目，只派 Orca Worker。
 3. 命令：`/stow` 保存决定与在途事项；`/bearings` 看实况（待你决定 / 最近完成 / 进行中 / 接下来）；`/ahoy` 复盘刚才对话；`/quiet` 压缩汇报；`/afk` 离席并在回来时简报；`/lavish-url <url>` 把网页做成可批注快照；`/update-lite` 更新本安装并评审 Firstmate 上游。
 4. 个人偏好（简体中文回复、称呼 captain、每个项目的交付模式与 yolo）写在主管目录的 `data/captain.md`，由 `/stow` 维护。这个文件不在仓库里。
@@ -36,7 +36,7 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
 ## 几点说明
 
 - Claude 和 Codex 的 SessionStart 钩子注入 `fml context`，其他钩子负责拦截和记录操作。
-  agy 只验证了启动器逻辑，未实测主管会话。
+- agy 首次启动时，先审核 `.agents/hooks.json` 并在客户端信任主管目录。安装器不会代写用户级信任设置。SessionStart 会尝试取锁并注入上下文，PreToolUse 检查命令和原生子代理调用，Stop 检查监听进程。agy 没有安装记录用户指令和派发的两类钩子，需自行核对待办。实测范围见 [TESTS.md](TESTS.md#sessionstart-probes)。
 - 首次使用 Codex 时，先确认 `fml` 在 PATH 上，自定义目录须导出 `FML_HOME`。
   在 Orca 终端运行 `fml codex -- --model gpt-6.3-astra`，核对并信任主管目录和 `.codex/hooks.json` 的六条命令（五类事件），再重启一次。
   用 `/hooks` 确认它们已启用，更新命令后重新审核。
@@ -50,8 +50,8 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
   `.codex/rules/fml.rules` 仅允许列出的 Orca 只读查询在沙箱外执行，建议单独运行查询。
   派发、收取消息和回复等操作仍可能要求批准。
   安装器保留手改规则，不改用户级 Codex 配置。
-- 只有一个监听，且不靠主管去装：Orca 在 Worker 完成、提问、升级（worker 丢失/退出）以及 worker 停在权限/人工提示上时唤醒主管（已实测，见 [TESTS.md](TESTS.md)），主管不轮询。其中一个缺口是“worker 活着但长时间没动静”：Orca 没有这个事件，所以 `fml` 启动主管时自己拉起一个脱离终端的监听（任何 harness 都适用）：它读本会话和待办记录中的 Orca run，自己发现所有未结束的派发，某个派发超过 `FML_STALL_SECS`（默认 600 秒）没有动静就向主管自己的 Orca 终端键入一行 `[fml watch]`，由主管读 `worker-show` 判断（健康的长等待保持沉默）；主管进程一退出它就退出，重启 `fml` 会拉起新的、自动接管已有派发。Claude 和 Codex 的 SessionStart 钩子会为持锁会话启动监听，Stop 钩子会重启已退出的监听。
-- 钩子强制（Claude 和 Codex 的实测范围见 [TESTS.md](TESTS.md#live-codex-verification)，agy 无项目钩子）：无锁会话不能派发/指挥/落地/清理；主管不能编辑项目或自己的合约文件（例外只能由船长自己运行 `! fml allow-edit <绝对路径>`）；主管不能运行改变状态的 git/gh；落地类 brief 必须有船长最近一条同时批准并点名该分支/PR 的话（`state/captain-log.md` 由钩子记录）；每次 `worker-start` 由钩子写入 `data/backlog.md`；`orca worktree rm` 只允许干净且已并入 main 的工作树，`--force` 一律拒绝。
+- 只有一个监听，且不靠主管去装：Orca 在 Worker 完成、提问、升级（worker 丢失/退出）以及 worker 停在权限/人工提示上时唤醒主管（已实测，见 [TESTS.md](TESTS.md)），主管不轮询。其中一个缺口是“worker 活着但长时间没动静”：Orca 没有这个事件，所以 `fml` 启动主管时自己拉起一个脱离终端的监听（任何 harness 都适用）：它读本会话和待办记录中的 Orca run，自己发现所有未结束的派发，某个派发超过 `FML_STALL_SECS`（默认 600 秒）没有动静就向主管自己的 Orca 终端键入一行 `[fml watch]`，由主管读 `worker-show` 判断（健康的长等待保持沉默）；主管进程一退出它就退出，重启 `fml` 会拉起新的、自动接管已有派发。Claude、Codex 和 agy 的 SessionStart 钩子会为持锁会话启动监听，Stop 钩子会重启已退出的监听。
+- Claude 和 Codex 的钩子强制规则（[实测范围](TESTS.md#live-codex-verification)）：无锁会话不能派发/指挥/落地/清理；主管不能编辑项目或自己的合约文件（例外只能由船长自己运行 `! fml allow-edit <绝对路径>`）；主管不能运行改变状态的 git/gh；落地类 brief 必须有船长最近一条同时批准并点名该分支/PR 的话（`state/captain-log.md` 由钩子记录）；每次 `worker-start` 由钩子写入 `data/backlog.md`；`orca worktree rm` 只允许干净且已并入 main 的工作树，`--force` 一律拒绝。
 - `/lavish-url` 同样没有后台接收，批注要在主管会话里交回。
 - 卸载原地安装时，在仓库根目录运行 `./install.sh --home "$PWD" --uninstall`，保留私有数据。
 - 信任目录：Claude 只有在目录被信任后才会应用项目白名单（`settings.json` 的 `permissions.allow`）。第一次交互式运行 `fml` 时，Claude 会询问是否信任该文件夹，选信任一次即可；在此之前，无头运行（`fml -- -p ...`）会忽略白名单（日志里会出现 “Ignoring ... permissions.allow entries”）。`install.sh` 不会去写 `~/.claude.json`，请先交互式启动一次 `fml` 完成信任。

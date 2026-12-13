@@ -210,6 +210,21 @@ class Install(unittest.TestCase):
                 self.assertNotRegex(rule, rf"orchestration {v}[ )]", rule)
         self.assertIn("SessionStart", cfg["hooks"])
 
+    def test_agy_hooks_are_managed_independently_of_codex_and_user_trust(self):
+        before = tree(self.h / ".gemini")
+        self.inst()
+        hooks = self.fmhome / ".agents/hooks.json"
+        self.assertEqual(hooks.read_bytes(), (ROOT / "home/.agents/hooks.json").read_bytes())
+        self.assertEqual(tree(self.h / ".gemini"), before)
+        self.inst("--uninstall")
+        self.assertFalse(hooks.exists())
+        self.inst()
+        hooks.write_text("{}")
+        self.assertIn("modified by hand", self.inst().stdout)
+        self.inst("--uninstall")
+        self.assertEqual(hooks.read_text(), "{}")
+        self.assertFalse((self.fmhome / ".codex/hooks.json").exists())
+
     def test_codex_rules_are_managed_only_in_the_home(self):
         self.inst()
         rules = self.fmhome / ".codex/rules/fml.rules"

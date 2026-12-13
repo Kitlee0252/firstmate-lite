@@ -4,6 +4,25 @@ Run everything offline (python3 stdlib, shell, optional node and offline Codex p
 
     tests/run.sh
 
+## SessionStart probes
+
+2026-12-13, macOS. The automated tests use disposable homes and stub parents.
+They check Claude and embedded Codex ownership, rejection of shared servers and forged environment values, agy and antigravity process names, agy JSON injection and denial, empty success output, contention and takeover.
+The Linux-only test for the agy sandbox init is skipped on macOS.
+
+For Codex CLI 0.177.4, an isolated project used a trusted SessionStart command that ran a copy of Firstmate's `bin/fm-lock.sh` at `bde24c7`, followed by `fml context --hook`.
+The model endpoint was a local HTTP stub that stopped each turn after the hook.
+`codex --no-daemon exec` produced `lock acquired: harness pid 65264` and `--- SESSION: holds the supervisor lock (pid 65264)`.
+Two separate threads started through one `codex app-server --stdio` each produced `lock acquired: harness pid 64378` in Firstmate. Lite reported `SESSION: READ-ONLY` twice.
+Firstmate's `bin/fm-session-lock-lib.sh:652-665` stops at the nearest non-Claude harness. Lines 917-944 and 1034-1053 restrict trusted session identity to Claude. The server PID cannot distinguish Codex threads.
+Separately, a stub owner ran the real `codex sandbox` with workspace-write. Context, hold, answer and lock status succeeded inside Seatbelt.
+
+For agy 1.5.30, the logged-in CLI ran in the PR worktree with a temporary install and session-only workspace trust.
+The log read `loaded 4 named hooks from 2 hooks.json file(s)`.
+The model returned the injected context line beginning `--- SESSION: READ-ONLY ([Errno 1] Operation not permitted: '/bin/ps')`.
+The protective `sandbox-exec` wrapper used to prevent user configuration writes blocked `/bin/ps` even with an allow-default profile. This does not establish a restriction in agy itself.
+**Live agy lock acquisition is UNTESTED.** After landing, check a trusted home without the probe wrapper. Verify that the first agy session reports its own live PID, a second stays read-only, and a fresh session can take over after exit. Live agy PreToolUse and Stop remain untested.
+
 ## Combined supervisor verification
 
 2026-12-13, macOS, Orca 1.4.305, Claude Code 2.1.346, Codex CLI 0.177.3.
@@ -30,7 +49,7 @@ After restarting the supervisor, reconcile existing dispatches before assigning 
 | 4 | Eight skills, name = directory, every description is guarded to a firstmate-lite supervisor session and short; command skills < 3 KB; reference links resolve | `test_core_size.py` | pass |
 | 5 | No private content (project names, emails) or private home files are tracked | `test_core_size.py` | pass |
 | 6 | Launcher: runs in the home with pass-through args; lock names the live PID (exec); second live session refused (75); stale lock replaced; `--force`; `lock status/release`; claude/codex/agy/gemini resolve; missing binary reported; missing AGENTS.md points to install | `test_fml.py` | pass |
-| 6a | Installed hooks under stub Claude and Codex parents acquire before context, exclude a second writer, allow only the holder to dispatch, reclaim on exit and refuse shared servers | `test_session_start.py` | pass |
+| 6a | Installed hooks under stub Claude, Codex and agy parents acquire before context, exclude a second writer, allow only the holder to dispatch, reclaim on exit and refuse shared servers | `test_session_start.py` | pass |
 | 6b | macOS Seatbelt denies signal probes and execution of ps. Only the live owner's process tree can use protected record commands. Copied environment values and stale records grant no access. | `test_session_start.py`, `test_guard.py` | pass |
 | 7 | `fml context`: absent files, prefs, held decisions, open work, learnings, quiet/afk modes; done items excluded | `test_fml.py` | pass |
 | 8 | Installer: `--dry-run` writes nothing; links every skill project-scoped into the home (`.claude/skills`, `.agents/skills`) and the launcher, with nothing in user-level skill directories or `.gemini`; clean in-place install and relocation, second run = 0 changes; `data/` never overwritten; conflicts reported and untouched (exit 3); custom `--home`; `--no-home`; `--uninstall` removes only ours; `--remove-legacy` only removes prototype symlinks; installed launcher works against the installed home | `test_install.py` | pass |
@@ -125,7 +144,7 @@ A final guard run used the installed launcher directly.
 | Check | How |
 | --- | --- |
 | First-turn token count of the new core in Claude, Codex and agy | Start `fml <harness>` in a temp home and compare against the 3,233-token bare baseline in SIZES.md |
-| agy supervisor | Verify skill discovery, context, lock, permissions, wake delivery and watcher independently when quota permits. |
+| agy supervisor | Follow the [SessionStart probes](#sessionstart-probes) with live checks of ownership, permissions, skill discovery, wake delivery and watcher recovery. |
 | Skill visibility outside the supervisor home | Verify that ordinary client sessions omit the lite skills and the original Firstmate home still resolves its own commands. |
 | Real PR landing, remote hosts, concurrent supervisors on two machines | Out of scope; not claimed |
 
