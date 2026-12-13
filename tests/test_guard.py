@@ -133,6 +133,16 @@ class Pretool(GuardBase):
         self.denied(self.bash(f'echo "fake <<\'EOF\'"\necho x > {self.proj}/a.py\nEOF'), "project clone")
         self.denied(self.bash(f"echo hi # <<'EOF'\necho x > {self.proj}/a.py\nEOF"), "project clone")
         self.denied(self.bash(f"python3 - <<'EOF'\necho x > {self.proj}/a.py"), "project clone")
+        self.denied(self.bash(f"echo ${{x#<<'EOF' }}\necho x > {self.proj}/a.py\nEOF"), "project clone")
+
+    def test_quoted_heredoc_body_run_by_a_shell_is_still_checked(self):
+        self.lock(os.getpid())
+        for runner in ("bash", "/bin/sh", "ssh host", "sudo zsh", "env dash -s", "cat <<'EOF' | bash -s"):
+            opener = "" if "<<" in runner else " <<'EOF'"
+            with self.subTest(runner=runner):
+                self.denied(self.bash(f"{runner}{opener}\ngit push origin main\nEOF"), "hard rule")
+                self.denied(self.bash(f"{runner}{opener}\necho x > {self.proj}/a.py\nEOF"), "project clone")
+        self.denied(self.bash("python3 - <<'EOF'\ngit push origin main\nEOF"), "hard rule")
 
     def test_state_changing_git_and_gh_are_refused_reads_are_not(self):
         for cmd in ("git commit -am x", f"git -C {self.proj} push origin main", "git merge --ff-only fm/x", "git reset --hard",

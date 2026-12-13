@@ -344,13 +344,16 @@ SHELL_QUOTED = r'''"(?:\\.|[^"\\])*"|'[^']*'|\\.'''
 # itself include quotes, e.g. >> "some directory"/notes.
 REDIRECT = re.compile(rf"""{SHELL_QUOTED}|>>?\s*((?:{SHELL_QUOTED}|[^\s;&|<>"'\\])+)""")
 HEREDOC_TOKEN = re.compile(
-    rf"""{SHELL_QUOTED}|(?:^|(?<=[\s;&|(]))#[^\n]*|\n|(?<!<)<<(-?)(?!<)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|<>'"\\#]+))(?=[\s;&|<>)]|$)""",
+    rf"""\$\{{[^}}\n]*\}}|{SHELL_QUOTED}|(?:^|(?<=[\s;&|(]))#[^\n]*|\n|(?<!<)<<(-?)(?!<)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|<>'"\\#]+))(?=[\s;&|<>)]|$)""",
     re.M,
 )
 
 
-def strip_quoted_heredocs(cmd):
-    """Drop bodies of closed quoted heredocs (<<'X' / <<"X") so data text is not scanned as shell."""
+SHELL_RUNNERS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ssh", "eval", "source", "."}
+
+
+def mask_quoted_heredocs(cmd):
+    """Blank `>` in bodies of closed quoted heredocs (<<'X' / <<"X") so data text is not read as a redirect."""
     out, pos, search_pos, pending = [], 0, 0, []
     while True:
         m = HEREDOC_TOKEN.search(cmd, search_pos)
@@ -378,9 +381,9 @@ def strip_quoted_heredocs(cmd):
                 scan = end
                 if body == delim:
                     found = True
-                    break
-                if not is_quoted:
                     kept.append(line)
+                    break
+                kept.append(line.replace(">", "_") if is_quoted else line)
             if not found:
                 closed = False
                 break
@@ -690,7 +693,11 @@ def check_bash(cmd, cwd):
     locked = holds_lock()
     eff = cwd
     protected = [p for p, _ in projects()]
-    for seg in segments(strip_quoted_heredocs(cmd)):
+    segs = list(segments(cmd))
+    data = segs
+    if not any(os.path.basename(w) in SHELL_RUNNERS for seg in segs for w in toks(seg)):
+        data = list(segments(mask_quoted_heredocs(cmd)))
+    for seg, data_seg in zip(segs, data):
         t = toks(seg)
         if not t:
             continue
@@ -773,7 +780,7 @@ def check_bash(cmd, cwd):
         writes = []
         if head in FS_MUTATING or (head in ("sed", "perl") and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:])):
             writes += [a for a in t[1:] if a and not a.startswith("-") and (head not in ("sed", "perl") or os.path.isabs(a) or os.path.exists(real(a, eff)))]
-        for match in REDIRECT.finditer(seg):
+        for match in REDIRECT.finditer(data_seg):
             if match[1]:
                 writes.extend(toks(match[1]))
         for w in writes:
