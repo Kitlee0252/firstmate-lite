@@ -153,6 +153,13 @@ esac
             for verb in ("rm -rf", "rmdir", "mv"):
                 self.denied(self.bash(f"{verb} {target} /tmp/elsewhere" if verb == "mv" else f"{verb} {target}"))
         self.allowed(self.bash(f"rm -f {self.t}/calls*"))
+        for target in (f"{self.t}/{{scratch,other}}", f"{self.t}/{{..,x}}/y", '"$WT"', '"$WT/new"',
+                       "`echo scratch`", f"{self.home}/data/$X"):
+            self.denied(self.bash(f"WT={self.wt}; rm -rf {target}"), "hard rule 3")
+        self.allowed(self.bash(f"rm -f {self.t}/calls{{,.bak}}"))
+        broken = self.env | dict(GIT_DIR=str(self.t / "missing"))
+        payload = {"tool_name": "Bash", "tool_input": {"command": f"rm -rf {self.t}/other"}, "cwd": str(self.home)}
+        self.denied(self.hook("pretool", payload, env=broken), "inventory unavailable")
         self.git("checkout", "--detach", "-q", wt=True)
         self.check()
 

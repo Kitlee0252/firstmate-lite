@@ -786,22 +786,32 @@ def checkouts():
     out = []
     for project, _ in projects():
         out.append(project)
+        if not os.path.lexists(os.path.join(project, ".git")):
+            continue
         try:
             proc = subprocess.run(["git", "-C", project, "worktree", "list", "--porcelain"],
                                   capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
-            continue
-        out += [real(line[9:]) for line in proc.stdout.splitlines() if line.startswith("worktree ")]
+            return None
+        found = [real(line[9:]) for line in proc.stdout.splitlines() if line.startswith("worktree ")]
+        if proc.returncode or not found:
+            return None
+        out += found
     return out
 
 
 def touches_checkout(word, cwd):
-    glob = re.search(r"[*?[]", word)
+    found = checkouts()
+    if found is None:
+        return None
+    glob = re.search(r"[*?[{]", word)
     literal = word[:glob.start()] if glob else word
+    if glob and ".." in word[glob.start():]:
+        return True
     p = real(literal or ".", cwd)
     partial = bool(glob) and literal and not literal.endswith("/")
     base = os.path.dirname(p) if partial else p
-    return any(under(base, c) or under(c, base) and (not partial or c.startswith(p)) for c in checkouts())
+    return any(under(base, c) or under(c, base) and (not partial or c.startswith(p)) for c in found)
 
 
 def check_bash(cmd, cwd):
@@ -923,6 +933,8 @@ def check_bash(cmd, cwd):
                 writes.extend(toks(match[1]))
         for w in writes:
             p = real(w, eff)
+            if head in ("rm", "rmdir", "mv") and re.search(r"[$`]", w):
+                deny("hard rule 3: rm/rmdir/mv target uses an unexpanded variable or command; name the literal path")
             if head in ("rm", "rmdir", "mv") and (Path(p) / ".git").exists():
                 deny("hard rule 3: do not remove a checkout or bypass Orca registration")
             if under(p, str(DATA)) or under(p, str(STATE)):
@@ -935,8 +947,12 @@ def check_bash(cmd, cwd):
                 deny(f"hard rule 1: {w} is inside a project clone; the supervisor never edits projects. Dispatch an Orca worker.")
             if under(p, str(HOME)):
                 deny(f"{w} is part of the supervisor's own contract, not its data/ or state/; change it through the repo, not the session.")
-            if head in ("rm", "rmdir", "mv") and touches_checkout(w, eff):
-                deny("hard rule 3: do not remove a checkout or bypass Orca registration")
+            if head in ("rm", "rmdir", "mv"):
+                hit = touches_checkout(w, eff)
+                if hit is None:
+                    deny("hard rule 3: worktree inventory unavailable; retain the files")
+                if hit:
+                    deny("hard rule 3: do not remove a checkout or bypass Orca registration")
         if not writes and head in ("sed", "perl") and any(under(real(a, eff), pr) for a in t[1:] if not a.startswith("-") for pr in protected) and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:]):
             deny("hard rule 1: in-place edit of a project file.")
 
