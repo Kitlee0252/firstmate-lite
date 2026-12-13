@@ -20,7 +20,7 @@ New core is 6.5% of Firstmate's by bytes (15x smaller). It is 1,338 bytes larger
 | --- | ---: | ---: |
 | Old prototype, first dispatch (core + global + dispatch + policies + delivery refs) | 15,033 B | ~5,941 |
 | **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 11,453 B | ~2,865 |
-| firstmate-lite playbook, all four files | 14,459 B | ~3,617 |
+| firstmate-lite playbook, all four files | 14,447 B | ~3,614 |
 | `/stow` (loaded only when invoked) | 2,405 B | ~602 |
 | `/bearings` (loaded only when invoked) | 1,857 B | ~465 |
 | `/ahoy` (loaded only when invoked) | 982 B | ~246 |
