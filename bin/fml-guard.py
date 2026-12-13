@@ -1284,7 +1284,7 @@ def supervision():
 def print_mode():
     mode, _ = supervision()
     print(f"supervision={mode}" + ("" if mode == "managed" else
-          " manual only; no automatic wake. Use fml status at next interaction."))
+          " manual only; no automatic wake. The captain's next interaction must advance the work; the captain may request fml status."))
     if not CLI or linux_external() or real(shutil.which("orca") or "/") != CLI:
         print("capability downgrade: bare orca is not the selected CLI; use the quoted fml cli path and keep approvals.")
 

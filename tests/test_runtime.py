@@ -141,7 +141,10 @@ esac
         self.assertFalse(self.lockfile.exists())
 
     def test_modes_and_no_false_wake(self):
-        self.assertIn("supervision=external", run([FML, "context"], env=self.env).stdout)
+        context = run([FML, "context"], env=self.env).stdout
+        self.assertIn("supervision=external manual only; no automatic wake.", context)
+        self.assertIn("next interaction must advance the work", context)
+        self.assertNotRegex(context, r"(?i)\b(use|run|check) `?fml status")
         self.env.update(ORCA_TERMINAL_HANDLE="term_x", ORCA_PANE_KEY="a:b")
         terminal = dict(handle="term_x", connected=True, writable=True, ptyId="p", agentIdentity="claude",
                         worktreePath=str(self.home), tabId="a", leafId="b")
