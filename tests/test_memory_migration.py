@@ -347,6 +347,11 @@ class MemoryTieringAndMigrationT7(GuardBase):
         again = run([FML, "migrate", "--apply"], env=self.env)
         self.assertEqual(again.returncode, 0, again.stderr + again.stdout)
         self.assertIn("Tone: calm", (self.home / "data" / "captain-core.md").read_text(encoding="utf-8"))
+        cap.write_text(cap.read_text(encoding="utf-8").replace("## Coding principles\n" + principles, ""),
+                       encoding="utf-8")
+        dropped = run([FML, "migrate", "--apply"], env=self.env)
+        self.assertEqual(dropped.returncode, 0, dropped.stderr + dropped.stdout)
+        self.assertTrue((self.home / "data" / "rules.md").exists())
 
         rb = run([FML, "migrate", "--rollback"], env=self.env)
         self.assertEqual(rb.returncode, 0, rb.stderr + rb.stdout)
@@ -360,7 +365,12 @@ class MemoryTieringAndMigrationT7(GuardBase):
         git = ["git", "-C", str(repo), "-c", "user.name=bench", "-c", "user.email=bench@example.com"]
         run(git + ["init", "-q"], env=self.env, check=True)
         (repo / "AGENTS.md").write_text("BASELINE-ONE\n", encoding="utf-8")
-        run(git + ["add", "AGENTS.md"], env=self.env, check=True)
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+        (repo / "bin").mkdir()
+        (repo / "bin" / "fml").write_text("#!/bin/sh\necho BIN-ONE\n", encoding="utf-8")
+        (repo / "bin" / "fml").chmod(0o755)
+        run(git + ["add", "."], env=self.env, check=True)
         run(git + ["commit", "-qm", "one"], env=self.env, check=True)
         first = run(git + ["rev-parse", "HEAD"], env=self.env, check=True).stdout.strip()
         (repo / "AGENTS.md").write_text("BASELINE-TWO\n", encoding="utf-8")
@@ -370,25 +380,41 @@ class MemoryTieringAndMigrationT7(GuardBase):
         fake = self.t / "fake-provider"
         fake.write_text(
             "#!/bin/sh\ncat >/dev/null\n"
-            'head -n 1 "$FML_HOME/AGENTS.md" >> "$SEEN"\n'
+            'hooks=no; [ -f "$FML_HOME/.claude/settings.json" ] && hooks=yes\n'
+            'f=$(command -v fml)\n'
+            'echo "$(head -n 1 "$FML_HOME/AGENTS.md")|$f|$(tail -n 1 "$f")|$hooks" >> "$SEEN"\n'
             "echo '{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n",
             encoding="utf-8",
         )
         fake.chmod(0o700)
         env = self.env | {"FML_BENCH_LIVE_AUTHORIZED": "1", "SEEN": str(seen)}
-        script = [sys.executable, "-B", str(ROOT / "tests/bench_context.py"), "--live", "--confirm-paid-run",
-                  "--provider-cmd", str(fake), "--cold-rounds", "1", "--warm-rounds", "1",
-                  "--baseline-repo", str(repo)]
+        base = [sys.executable, "-B", str(ROOT / "tests/bench_context.py"), "--live", "--confirm-paid-run",
+                "--provider-cmd", str(fake), "--cold-rounds", "1", "--warm-rounds", "1"]
+        script = base + ["--baseline-repo", str(repo)]
         out = self.t / "baseline.json"
         p = run(script + ["--baseline-ref", first, "--out", str(out)], env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(seen.read_text().splitlines(), ["BASELINE-ONE"] * 10)
+        lines = seen.read_text().splitlines()
+        self.assertEqual(len(lines), 10)
+        for line in lines:
+            agents, _, fml_tail, hooks = line.split("|")
+            self.assertEqual((agents, fml_tail, hooks), ("BASELINE-ONE", "echo BIN-ONE", "yes"))
         report = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual({r["baseline"]["commit"] for r in report["rounds"]}, {first})
         self.assertEqual(report["metadata"]["baseline"]["ref"], first)
         self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), "BASELINE-TWO\n")
         bad = run(script + ["--baseline-ref", "no-such-ref"], env=env)
         self.assertEqual(bad.returncode, 2)
+        self.assertEqual(run(script, env=env).returncode, 2)
+
+        seen.unlink()
+        current = run(base + ["--out", str(self.t / "current.json")], env=env)
+        self.assertEqual(current.returncode, 0, current.stderr)
+        expected_agents = (ROOT / "home" / "AGENTS.md").read_text(encoding="utf-8").splitlines()[0]
+        for line in seen.read_text().splitlines():
+            agents, fml, _, hooks = line.split("|")
+            self.assertEqual((agents, hooks), (expected_agents, "yes"))
+            self.assertEqual(os.path.realpath(fml), os.path.realpath(ROOT / "bin" / "fml"))
 
     def test_live_benchmark_runs_provider_and_records_only_exposed_usage(self):
         fake = self.t / "fake-provider"

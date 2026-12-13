@@ -540,6 +540,8 @@ def apply_migration(data_dir, state_dir, fml_rules):
     previous = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
     owned = set(previous.get("managed_files", {})) - set(previous.get("preexisting_files", []))
     preexisting = sorted(rel for rel in plan["planned_files"] if (data_dir / rel).exists() and rel not in owned)
+    carried = {rel: sha for rel, sha in previous.get("managed_files", {}).items()
+               if rel in owned and rel not in plan["planned_files"] and (data_dir / rel).exists()}
 
     staging = Path(tempfile.mkdtemp(prefix=".migrate-staging-", dir=str(state_dir)))
     os.chmod(staging, 0o700)
@@ -580,7 +582,7 @@ def apply_migration(data_dir, state_dir, fml_rules):
             "backup_dir": str(backup_dir),
             "source_sha256": cap_before,
             "project_slugs": plan["project_slugs"],
-            "managed_files": {rel: sha256_bytes(content) for rel, content in plan["planned_files"].items()},
+            "managed_files": {**carried, **{rel: sha256_bytes(content) for rel, content in plan["planned_files"].items()}},
             "preexisting_files": preexisting,
             "counts": plan["counts"],
         }

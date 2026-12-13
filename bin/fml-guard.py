@@ -919,12 +919,21 @@ def fetch_stored_spec(task_id, run_id=None):
 
 
 def dispatch_target_gate(header, t):
-    """A ship Task dispatched to an existing terminal must land in a local worktree of its project."""
+    """A dispatched Task must land in its project's local worktree; a project-less scout outside every project."""
     tos = _flag_values(t, "--to")
     if header["host"] != "local" or len(tos) != 1:
-        deny("ship dispatch needs one local --to terminal; use worker-start --on for other hosts")
+        deny("rule-checked dispatch needs one local --to terminal; use worker-start --on for other hosts")
     reply = orca_json("terminal", "show", "--terminal", tos[0])["data"]
     path = ((reply or {}).get("terminal") or {}).get("worktreePath")
+    if header["project-id"] == fml_rules.NO_PROJECT:
+        if not (isinstance(path, str) and path.startswith("/")):
+            deny("cannot resolve the dispatch target worktree; fail closed")
+        try:
+            entries, _ = fml_rules.load_projects(DATA, strict=False)
+            fml_rules._reject_registered_target(entries, None, "path:" + path)
+        except (OSError, ValueError) as exc:
+            deny(f"project-less scout dispatch refused: {exc}")
+        return
     try:
         same = isinstance(path, str) and bool(path) and (
             check_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -979,7 +988,7 @@ def enforce_rule_admission(orch, t, eff):
             deny("orchestration dispatch requires one --task to verify stored rules")
         stored = fetch_stored_spec(tasks[0], run_id=runs[0] if len(runs) == 1 else None)
         header = check_spec(stored, check_cli=False)
-        if header and header["kind"] == "ship":
+        if header and (header["kind"] == "ship" or header["project-id"] == fml_rules.NO_PROJECT):
             dispatch_target_gate(header, t)
         return
     if orch == "send":

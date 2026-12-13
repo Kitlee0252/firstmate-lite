@@ -475,6 +475,17 @@ class RuleClosureT6(GuardBase):
             f"orca orchestration worker-start --environment local --spec-file {out} "
             f"--worktree path:{unrelated} --agent claude --model model-scout --effort medium"
         ))
+        self.store_task("task_1", out.read_text(encoding="utf-8"))
+        dispatch = "orca orchestration dispatch --task task_1 --to term_1 --inject"
+        self.show_terminal("term_1", unrelated)
+        self.allowed(self.bash(dispatch))
+        self.show_terminal("term_1", linked)
+        self.denied(self.bash(dispatch), "project-less scout dispatch refused")
+        self.show_terminal("term_1", self.proj_a)
+        self.denied(self.bash(dispatch))
+        self.terminal_file.write_text(json.dumps({"ok": True, "result": {"terminal": {"handle": "term_1"}}}),
+                                      encoding="utf-8")
+        self.denied(self.bash(dispatch), "cannot resolve")
         forged = out.read_text(encoding="utf-8").replace(f"worktree: path:{unrelated}", "worktree: name:app-a-child")
         out.write_text(forged, encoding="utf-8")
         self.denied(self.bash(
