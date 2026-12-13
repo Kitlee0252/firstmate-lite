@@ -101,6 +101,19 @@ class Fml(unittest.TestCase):
         self.assertEqual(p.returncode, 127)
         self.assertFalse((self.home / "state" / "session.lock").exists())
 
+    def test_launcher_without_python3_fails_closed_with_a_reason(self):
+        bindir = Path(self.tmp.name) / "nopython"
+        bindir.mkdir()
+        for d in ("/bin", "/usr/bin"):
+            for tool in Path(d).iterdir():
+                if not tool.name.startswith("python") and not (bindir / tool.name).exists():
+                    (bindir / tool.name).symlink_to(tool)
+        p = self.fml("claude", env=self.env | {"PATH": str(bindir)})
+        self.assertEqual(p.returncode, 127)
+        self.assertIn("python3 is required", p.stderr)
+        self.assertNotIn("cwd=", p.stdout)
+        self.assertFalse((self.home / "state" / "session.lock").exists())
+
     def test_second_live_session_is_refused_then_force_takes_over(self):
         sleeper = subprocess.Popen(["sleep", "30"])
         try:

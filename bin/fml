@@ -184,6 +184,7 @@ launch() {
   command -v "$cmd" >/dev/null 2>&1 || CODE=127 die "harness command not found: $cmd"
   refresh_contract
   [ "$harness" = claude ] && sync_read_access
+  command -v python3 >/dev/null 2>&1 || CODE=127 die "python3 is required to take the session lock"
   stamp=$(guard acquire "$$" "$harness" "$force") || exit $?
   [ "$harness" = codex ] && export FML_CODEX_LOCK="$stamp"
   cd "$HOME_DIR" || die "cannot enter $HOME_DIR"

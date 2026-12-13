@@ -114,9 +114,9 @@ def acquire(pid, harness, force=False):
 def harness_name(command, args):
     # Like Firstmate, match executable paths (including native Claude versions)
     # and interpreter script names, never a harness mentioned in a prompt.
-    path = Path(command.lower())
+    path, rest = Path(command.lower()), args[1:]
     if path.name in ("node", "python", "python3", "sh", "bash") and len(args) > 1:
-        path = Path(args[1].lower())
+        path, rest = Path(args[1].lower()), args[2:]
     elif args[0].startswith("/"):
         # Linux comm may contain only the version number of the Claude binary.
         if "/claude/versions/" in args[0]:
@@ -124,11 +124,26 @@ def harness_name(command, args):
     if path.name == "claude" or "/claude/versions/" in str(path) or "/@anthropic-ai/claude-code/" in str(path):
         return "claude"
     if path.name in ("codex", "codex.js"):
-        if any(arg in ("app-server", "--managed-daemon", "daemon") for arg in args[1:]):
+        if codex_server(rest):
             raise ValueError("shared Codex server has no session PID here. Use codex --no-daemon or fml codex")
         return "codex"
     if Path(command).name not in ("fml", "sh", "bash", "zsh", "dash", "env", "timeout"):
         raise ValueError("cannot identify a Claude or Codex session")
+
+
+def codex_server(args):
+    # Scan options and the subcommand slot, never the prompt after it.
+    value = False
+    for arg in args:
+        if arg == "--managed-daemon" or arg in ("app-server", "daemon"):
+            return True
+        if arg.startswith("-"):
+            value = "=" not in arg
+        elif value:
+            value = False
+        else:
+            return False
+    return False
 
 
 def process_field(pid, field):
