@@ -59,6 +59,7 @@ After restarting the supervisor, reconcile existing dispatches before assigning 
 | 12 | Size table current and core >= 10x smaller than Firstmate's | `test_sizes.py` | pass |
 | 13 | Orca button plugin: one terminal, double-click safe, refuses missing/remote/duplicate home | `orca-plugin/fml-button/buttons.test.mjs` (node) | pass |
 | 14 | Locked records, dated holds, exact delivery evidence, scoped queries and routing | `test_parity.py` and `test_guard.py` | pass |
+| 15 | A registered home still permits locked shell writes to ordinary data and state files. Quoted message text is ignored while real redirects, protected records and project writes remain checked. | `test_guard.py` | pass |
 
 ## Comparison tests
 

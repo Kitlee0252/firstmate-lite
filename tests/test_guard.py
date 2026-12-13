@@ -90,6 +90,32 @@ class Pretool(GuardBase):
         self.allowed(self.bash(f"echo x >> {self.home}/data/learnings.md"))
         self.allowed(self.bash(f"cat {self.proj}/a.py | head -3; ls {self.proj}"))
 
+    def test_registered_home_shell_writes_require_lock_and_respect_protected_records(self):
+        with (self.home / "data/captain.md").open("a") as captain:
+            captain.write(f"{self.home} | local-only | off | supervisor\n")
+        writes = ("sed -i '' 's/old/new/' data/backlog.md", "echo entry >> data/backlog.md",
+                  'echo on > "state/quiet"')
+        for cmd in writes:
+            self.denied(self.bash(cmd), "supervisor lock")
+        self.lock(os.getpid())
+        for cmd in writes:
+            self.allowed(self.bash(cmd))
+        for target in ("AGENTS.md", "bin/fml", self.proj / "README"):
+            self.denied(self.bash(f"echo x >> {target}"))
+        for target in ("session.lock", "captain-log.md", "watch.pid", "inbox/note"):
+            self.denied(self.bash(f"echo x >> state/{target}"), "protected supervisor record")
+
+    def test_quoted_redirect_text_is_not_a_shell_write(self):
+        with (self.home / "data/captain.md").open("a") as captain:
+            captain.write(f"{self.home} | local-only | off | supervisor\n")
+        self.lock(os.getpid())
+        for body in ("'example >> AGENTS.md inside a message'", '"literal > AGENTS.md text"',
+                     r'"escaped \"quote\" >> AGENTS.md here"'):
+            cmd = f"orca orchestration send --to dispatch:ctx_1 --body {body}"
+            self.allowed(self.bash(cmd))
+            self.denied(self.bash(cmd + f' >> "{self.proj}/a b.md"'), "project clone")
+        self.denied(self.bash('echo ">> harmless" > "state"/session.lock'), "protected supervisor record")
+
     def test_state_changing_git_and_gh_are_refused_reads_are_not(self):
         for cmd in ("git commit -am x", f"git -C {self.proj} push origin main", "git merge --ff-only fm/x", "git reset --hard",
                     "git worktree remove /x", "gh pr merge 12", "gh-axi pr create --title x", "git checkout -b y", "npm publish"):

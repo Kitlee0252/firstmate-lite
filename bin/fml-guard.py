@@ -332,9 +332,15 @@ def check_edit_tool(tool, inp, cwd):
              "Dispatch an Orca worker for project or contract changes; the captain can authorise one exact path with `fml allow-edit`.")
 
 
+SHELL_QUOTED = r'''"(?:\\.|[^"\\])*"|'[^']*'|\\.'''
+# Skip quoted text and escapes before matching an operator. A real target can
+# itself include quotes, e.g. >> "some directory"/notes.
+REDIRECT = re.compile(rf"""{SHELL_QUOTED}|>>?\s*((?:{SHELL_QUOTED}|[^\s;&|<>"'\\])+)""")
+
+
 def segments(cmd):
     # Keep quoted multi-line briefs intact while splitting shell operators.
-    parts = re.split(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.|&&?|\|\|?|;|\n)""", cmd)
+    parts = re.split(rf"({SHELL_QUOTED}|&&?|\|\|?|;|\n)", cmd)
     segment = ""
     for part in parts:
         if part in ("&&", "&", "||", "|", ";", "\n"):
@@ -614,17 +620,20 @@ def check_bash(cmd, cwd):
         writes = []
         if head in FS_MUTATING or (head in ("sed", "perl") and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:])):
             writes += [a for a in t[1:] if a and not a.startswith("-") and (head not in ("sed", "perl") or os.path.isabs(a) or os.path.exists(real(a, eff)))]
-        for target in re.findall(r""">>?\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)""", seg):
-            writes.extend(toks(target))
+        for match in REDIRECT.finditer(seg):
+            if match[1]:
+                writes.extend(toks(match[1]))
         for w in writes:
             p = real(w, eff)
-            if under(p, str(HOME)) and (under(p, str(DATA)) or under(p, str(STATE))) and not locked:
-                deny("home writes require the supervisor lock")
-            if protected_record(p):
-                deny("protected supervisor record")
+            if under(p, str(DATA)) or under(p, str(STATE)):
+                if not locked:
+                    deny("home writes require the supervisor lock")
+                if protected_record(p):
+                    deny("protected supervisor record")
+                continue
             if any(under(p, pr) for pr in protected):
                 deny(f"hard rule 1: {w} is inside a project clone; the supervisor never edits projects. Dispatch an Orca worker.")
-            if under(p, str(HOME)) and not (under(p, str(DATA)) or under(p, str(STATE))):
+            if under(p, str(HOME)):
                 deny(f"{w} is part of the supervisor's own contract, not its data/ or state/; change it through the repo, not the session.")
         if not writes and head in ("sed", "perl") and any(under(real(a, eff), pr) for a in t[1:] if not a.startswith("-") for pr in protected) and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:]):
             deny("hard rule 1: in-place edit of a project file.")
