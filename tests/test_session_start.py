@@ -220,7 +220,6 @@ class SessionStart(unittest.TestCase):
             fml answer decision yes
             key=$(fml inbox note question)
             fml inbox reply "$key" confirmed
-            printf '%s' '{"prompt":"owner message"}' | fml hook userprompt
         """]
         proc = self.start("codex", "--no-daemon", tool=tool)
         self.check_session(proc, True)
@@ -229,7 +228,6 @@ class SessionStart(unittest.TestCase):
         self.assertIn(f"SESSION: holds the supervisor lock (pid {proc.pid})", output)
         self.assertIn(f"locked: {proc.pid} codex ", output)
         self.assertIn('answer: "yes"', (self.home / "data/backlog.md").read_text())
-        self.assertIn("owner message", (self.home / "state/captain-log.md").read_text())
         self.assertIn("confirmed", run([FML, "inbox", "receipts"], env=self.env).stdout)
 
     @unittest.skipUnless(sys.platform == "darwin", "Seatbelt is macOS-specific")

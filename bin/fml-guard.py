@@ -7,9 +7,8 @@ Run through `fml` (`fml hook <event>`, and the home watcher `fml` starts at laun
 
   hook pretool       PreToolUse   deny by exit 2 + stderr (Claude, Codex) or JSON on stdout (--agy):
                                   session lock, project edits,
-                                  merge/publish, worktree teardown safety, landing without the captain's word
+                                  merge/publish, worktree teardown safety, Land order verification and away local-only refusal
   hook posttool      PostToolUse  record every worker-start in data/backlog.md
-  hook userprompt    UserPromptSubmit  append the captain's words to state/captain-log.md
   hook sessionstart  SessionStart / Stop  claim a free session lock (SessionStart only), then make sure
                                   the home watcher is alive (backstop)
   ensure             start the home watcher unless it is already running (called by fml at launch)
@@ -47,15 +46,6 @@ GIT_MUTATING = {
 }
 GH_MUTATING = re.compile(r"\bpr\s+(merge|create|close|edit|ready|review|reopen)\b|\brelease\s+create\b|\bapi\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE)", re.I)
 FS_MUTATING = {"rm", "mv", "cp", "mkdir", "rmdir", "touch", "chmod", "chown", "ln", "install", "tee", "truncate", "dd", "patch", "rsync"}
-LANDING = re.compile(r"git\s+merge|gh(?:-axi)?\s+pr\s+merge|--ff-only|\b(land|merge|fast-forward)\b(?![- ](?:base|authority|posture))|合并|并入", re.I)
-NEGATED = re.compile(r"\b(no|not|never|don'?t|do not|without|nothing|禁止|不要|unless|until|must not|may not)\b", re.I)
-APPROVAL_VERB = re.compile(r"合并|并入|(?<![A-Za-z0-9_])(?:merge|land)(?![A-Za-z0-9_])", re.I)
-APPROVAL_NEG = re.compile(
-    r"不|无需|没必要|甭|禁止|切勿|勿|别(?!的)"
-    r"|(?<![A-Za-z0-9_-])(?:no|not|never|[A-Za-z]+n[’']t|dont|cant|do\s+not|cannot|must\s+not|may\s+not)(?![A-Za-z0-9_-])",
-    re.I,
-)
-CLAUSE_BREAK = re.compile(r"[,，。;；!！?？\n]")
 TMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 
 
@@ -312,7 +302,7 @@ def deny(why):
 # ---------------------------------------------------------------- PreToolUse
 
 def protected_record(p):
-    return p in {str(STATE / name) for name in ("session.lock", "captain-log.md", "watch.pid")} or under(p, str(INBOX))
+    return p in {str(STATE / name) for name in ("session.lock", "watch.pid")} or under(p, str(INBOX))
 
 
 def edit_allowed(path, cwd):
@@ -540,49 +530,16 @@ def verify(args):
         deny("PR head, base, branch or state mismatch")
 
 
-def names_landing_target(msg, branch, pr_url):
-    if pr_url:
-        if re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(pr_url)}(?![0-9A-Za-z_])", msg):
-            return True
-        pr = re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/([1-9]\d*)", pr_url)
-        if pr and re.search(rf"(?<![A-Za-z0-9_#])(?:pr\s*#?|#){pr[1]}(?![0-9A-Za-z_])", msg, re.I):
-            return True
-    if re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(branch)}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_/-])", msg):
-        return True
-    return False
-
-
-def has_unnegated_approval_verb(msg):
-    verbs = list(APPROVAL_VERB.finditer(msg))
-    if not verbs:
-        return False
-    for match in verbs:
-        clause = CLAUSE_BREAK.split(msg[:match.start()])[-1]
-        if APPROVAL_NEG.search(clause):
-            return False
-    return True
-
-
 def landing_gate(text):
-    if not any(LANDING.search(line) and not NEGATED.search(line) for line in text.splitlines()):
+    stripped = text.strip()
+    lines = [toks(line) for line in stripped.splitlines()]
+    if not any(line[:1] == ["Land"] and (len(lines) == 1 or (len(line) > 1 and line[1].startswith("/"))) for line in lines):
         return
-    parts = toks(text.strip())
-    if len(parts) not in (5, 6) or parts[0] != "Land" or "\n" in text.strip():
+    parts = toks(stripped)
+    if len(parts) not in (5, 6) or parts[0] != "Land" or "\n" in stripped:
         deny("hard rule 2: send only Land PROJECT BASE BRANCH SHA [PR_URL] after review")
-    _, project, _, branch, _, *url = parts
-    if (STATE / "afk.md").exists():
-        deny("hard rule 2: no landing while away")
-    if not any(y and p == real(project) for p, y in projects()):
-        pr_url = url[0] if url else ""
-        for line in reversed(read(STATE / "captain-log.md").splitlines()):
-            m = re.fullmatch(r"- (\d+) \S+ (.*)", line)
-            if not m or not names_landing_target(m[2], branch, pr_url):
-                continue
-            if 0 <= time.time() - int(m[1]) < 86400 and has_unnegated_approval_verb(m[2]):
-                break
-            deny("hard rule 2: ask for fresh explicit approval naming the branch, PR number or URL")
-        else:
-            deny("hard rule 2: no matching approval")
+    if len(parts) == 5 and (STATE / "afk.md").exists():
+        deny("hard rule 2: local-only landing waits for the captain's return")
     try:
         verify(["ready", *parts[1:]])
     except (OSError, subprocess.SubprocessError) as exc:
@@ -1007,17 +964,6 @@ def posttool(payload):
     update_book("record", ids["dispatchId"], line)
 
 
-def userprompt(payload):
-    if not holds_lock():
-        return
-    p = (payload.get("prompt") or "").strip()
-    if not p or p.startswith("[fml watch]") or re.match(r"You have \d+ orchestration message", p):
-        return  # Orca and watcher wake-ups are not the captain
-    STATE.mkdir(parents=True, exist_ok=True)
-    with open(STATE / "captain-log.md", "a") as f:
-        f.write(f"- {int(time.time())} {time.strftime('%Y-%m-%dT%H:%M:%S')} {' '.join(p.split())[:600]}\n")
-
-
 # ------------------------------------------------------------------ watcher
 
 def orca_json(*args, timeout=30):
@@ -1223,7 +1169,7 @@ def main(argv):
         elif ev == "posttool":
             posttool(payload)
         elif ev == "userprompt":
-            userprompt(payload)
+            return  # retired: captain-log.md is no longer written; keep no-op for older hook configs
         elif ev in ("sessionstart", "stop"):
             # The two SessionStart commands may run in either order.
             if ev == "sessionstart" and not holds_lock():

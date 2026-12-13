@@ -9,7 +9,7 @@
    - `skills/update-lite/scripts/upstream.py`: diffs Firstmate against the baseline and maps changes to MAPPING.md.
    - `skills/lavish-url/scripts/*`: sanitising HTML snapshot builder (derived from Firstmate's `fm-lavish-url.py`, MIT; see `assets/lavish/LICENSE`).
 2. `home/AGENTS.md` carries common policy. Trusted Claude, Codex and agy hooks enforce the harness-specific checks in [MAPPING.md](MAPPING.md).
-3. `home/AGENTS.md` stays below 3,400 bytes (`tests/test_core_size.py`). Prefer pruning to appending. Safety rules in it are pinned by a test that greps for their key phrases.
+3. `home/AGENTS.md` stays below 3,500 bytes (`tests/test_core_size.py`). Prefer pruning to appending. Safety rules in it are pinned by a test that greps for their key phrases.
 4. Personal content (captain preferences, project names, delivery modes) never enters tracked files; `tests/test_core_size.py` greps for known private terms. Defaults are templates in `home/data.example/`.
 5. Command skill descriptions must keep the guard ("ONLY in a session whose AGENTS.md declares the firstmate-lite supervisor", "Never in ordinary coding sessions") so they cannot hijack ordinary sessions.
 
@@ -17,7 +17,7 @@
 
 1. `python3 skills/update-lite/scripts/upstream.py` (local checkout since `source.json`'s `firstmate` SHA) or `--remote` (public upstream main since `upstreamMain`).
 2. Read the output: `kept` rows need a human or worker decision; `orca`/`dropped` are informational; `UNMAPPED` means upstream grew something new, so add a MAPPING.md row (kept/orca/dropped plus a one-line reason).
-3. Port deliberately: edit the lite equivalent, keep the core below 3,400 bytes, regenerate `docs/SIZES.md` (`python3 tests/measure.py --write`) and run `tests/run.sh`.
+3. Port deliberately: edit the lite equivalent, keep the core below 3,500 bytes, regenerate `docs/SIZES.md` (`python3 tests/measure.py --write`) and run `tests/run.sh`.
 4. Update PARITY.md and MAPPING.md for the decisions.
    Only after tests pass advance the reviewed targets in `source.json` (`firstmate` for local HEAD, `upstreamMain` for public main) and `reviewed`.
    Never auto-apply upstream text.
@@ -40,7 +40,7 @@ Re-verify when a client changes its skill search path. `tests/test_install.py` a
 
 - Update using [update-lite](../skills/update-lite/SKILL.md).
 - Install: `./install.sh --home "$PWD"` from the checkout root for in-place use, or `./install.sh` with the separate `FML_HOME` exported (idempotent, `--dry-run` first). Restart `fml` sessions afterwards; a live agent keeps what it already loaded.
-- Managed copies: `AGENTS.md`, `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` in the home are real files whose sha256 is recorded in `<home>/.fml-managed`. `install.sh` and `fml` (AGENTS.md only, at launch) overwrite them only while they still match the recorded hash (or, for settings.json, a hash listed in `OLD_settings_json`); a hand-edited copy gets a warning. When you change `home/.claude/settings.json`, add the previous shipped hash to `OLD_settings_json` in `install.sh`. Never add an orca write verb (`worker-start`, `dispatch`, `send`, `reply`, `worker-stop`, `task-*`, `gate-resolve`...) to the allow-list.
+- Managed copies: `AGENTS.md`, `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` in the home are real files whose sha256 is recorded in `<home>/.fml-managed`. `install.sh` and `fml` (AGENTS.md only, at launch) overwrite them only while they still match the recorded hash (or a previously shipped hash listed in `OLD_settings_json` / `OLD_hooks_json`); a hand-edited copy gets a warning. When you change `home/.claude/settings.json` or `home/.codex/hooks.json`, add the previous shipped hash to `OLD_settings_json` or `OLD_hooks_json` in `install.sh`. Never add an orca write verb (`worker-start`, `dispatch`, `send`, `reply`, `worker-stop`, `task-*`, `gate-resolve`...) to the allow-list.
 - Repeat the installation command with `--uninstall` to remove owned links and unmodified copies while preserving `data/` and `state/`.
 - Legacy cleanup: `./install.sh --remove-legacy` removes only symlinks whose target path contains `project-manager` (`~/.agents/skills/project-manager`, its client links, `~/.local/bin/pm`; the prototype was installed user-level).
 
@@ -50,7 +50,7 @@ Re-verify when a client changes its skill search path. `tests/test_install.py` a
 | --- | --- |
 | `pm.py` (30 KB: leases, sqlite, hooks, modes, doctor, finish) | Dropped. One supervisor, one lock file in `bin/fml`; Orca owns runs/tasks. |
 | `ledger.py` + sqlite notes (per-repo handoff DB) | Dropped. `data/backlog.md` + `/stow` replace it; plain markdown is inspectable and portable across clients. |
-| 5 Claude hooks (SessionStart, PreToolUse, PreCompact, ...) | Replaced by SessionStart, PreToolUse, PostToolUse, UserPromptSubmit and Stop for Claude and Codex. agy has SessionStart, PreToolUse and Stop. |
+| 5 Claude hooks (SessionStart, PreToolUse, PreCompact, ...) | Replaced by SessionStart, PreToolUse, PostToolUse and Stop for Claude and Codex. agy has SessionStart, PreToolUse and Stop. |
 | Global-PM vs project-PM modes | Dropped. Project focus is stated in conversation. |
 | `references/policies.md` (verified per-project conventions) | Moved out of the repo: private, belongs in the captain's `data/captain.md` (a seed was handed to firstmate with the task report). |
 | `workspace/tests/integration.py`, `context.py`, `scenario.jsonl`, `results.jsonl`, `worker-receipt.json`, toolbar PNG | Dropped from the tree (live model/Orca checks); their findings are summarised in `docs/TESTS.md`. |

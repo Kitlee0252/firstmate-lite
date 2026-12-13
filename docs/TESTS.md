@@ -43,7 +43,7 @@ After restarting the supervisor, reconcile existing dispatches before assigning 
 
 | # | Check | Automated by | Status |
 | --- | --- | --- | --- |
-| 1 | Always-loaded AGENTS.md < 3,400 bytes; `CLAUDE.md` is `@AGENTS.md` | `test_core_size.py` | pass |
+| 1 | Always-loaded AGENTS.md < 3,500 bytes; `CLAUDE.md` is `@AGENTS.md` | `test_core_size.py` | pass |
 | 2 | Every pinned safety rule phrase survives in the core (supervisor never edits projects, scout/ship, three delivery modes, explicit-word merge, no teardown of unlanded work, workers never address the captain, faithful reporting, diagnosis is not authority, outcome language, standalone final message with full PR URLs, durable memory, never poll, captain-instruction precedence) | `test_core_size.py` | pass |
 | 3 | Captain address is chat-only (never commits/PRs/briefs/code) | `test_core_size.py` | pass |
 | 4 | Eight skills, name = directory, every description is guarded to a firstmate-lite supervisor session and short; command skills < 3 KB; reference links resolve | `test_core_size.py` | pass |

@@ -102,7 +102,7 @@ class Pretool(GuardBase):
             self.allowed(self.bash(cmd))
         for target in ("AGENTS.md", "bin/fml", self.proj / "README"):
             self.denied(self.bash(f"echo x >> {target}"))
-        for target in ("session.lock", "captain-log.md", "watch.pid", "inbox/note"):
+        for target in ("session.lock", "watch.pid", "inbox/note"):
             self.denied(self.bash(f"echo x >> state/{target}"), "protected supervisor record")
 
     def test_quoted_redirect_text_is_not_a_shell_write(self):
@@ -366,32 +366,9 @@ class Landing(GuardBase):
         f.write_text(brief)
         return self.bash(f"orca orchestration worker-start --spec-file {f} --worktree current")
 
-    def say(self, text, age=0):
-        with open(self.home / "state" / "captain-log.md", "a") as f:
-            f.write(f"- {int(time.time()) - age} 2026-01-01T00:00:00 {text}\n")
-
     def setUp(self):
         super().setUp()
         self.lock(os.getpid())
-
-    def test_ordinary_briefs_that_forbid_merging_pass(self):
-        self.allowed(self.start(f"Ship it. {self.proj} Delivery: local-only. Never address the captain.\nDo not merge or push.\nNever git merge into main.\n"))
-
-    def test_landing_brief_needs_a_recent_captain_message_naming_the_branch(self):
-        brief = "Land branch fm/calc-add into main.\ngit merge --ff-only fm/calc-add\n"
-        self.denied(self.start(brief), "hard rule 2")
-        self.say("looks good, please merge it")  # approves but names nothing
-        self.denied(self.start(brief), "hard rule 2")
-        self.say("ok merge fm/calc-add", age=90000)  # older than a day
-        self.denied(self.start(brief), "hard rule 2")
-        self.say("ok merge fm/calc-add")
-        self.denied(self.start(brief), "hard rule 2")  # even approval needs a verified head
-
-    def test_yolo_cannot_waive_head_verification(self):
-        brief = f"Land branch fm/x in {self.proj} with git merge --ff-only fm/x\n"
-        self.denied(self.start(brief), "hard rule 2")
-        (self.home / "data" / "captain.md").write_text(f"## Projects\n{self.proj} | local-only | on | scratch\n")
-        self.denied(self.start(brief), "hard rule 2")  # even approval needs a verified head
 
     def setup_pr_landing(self, branch="fm/autolock-k1", number=2, repo="demo/repo", yolo="off"):
         subprocess.run(["git", "-C", str(self.proj), "init", "-q"], env=self.env, check=True, capture_output=True)
@@ -404,98 +381,78 @@ class Landing(GuardBase):
         url = f"https://github.com/{repo}/pull/{number}"
         (self.home / "data" / "captain.md").write_text(f"## Projects\n{self.proj} | direct-PR | {yolo} | test\n")
         self.env.update(PATH=f"{self.t}:{self.env['PATH']}", PR=f"{sha} main {branch} open", CHECKS="0")
-        return f"orca orchestration send --to dispatch:ctx_1 --body 'Land {self.proj} main {branch} {sha} {url}'"
+        return sha, url, f"orca orchestration send --to dispatch:ctx_1 --body 'Land {self.proj} main {branch} {sha} {url}'"
 
-    def clear_log(self):
-        (self.home / "state" / "captain-log.md").unlink(missing_ok=True)
+    def setup_local_landing(self, branch="fm/job", yolo="off"):
+        git_env = clean_env(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 
-    def test_lenient_pr_approval_accepts_real_phrasings_and_target_variants(self):
-        cmd = self.setup_pr_landing()
-        phrasings = [
-            "合并 PR2 ， 顺便对齐原版规则",
-            "合并 https://github.com/demo/repo/pull/2 ---继续推进下一个任务",
-            "please merge PR 2 once ready",
-            "ok land PR #2 and report back",
-            "并入 #2，不要删分支",
-            "looks good, merge fm/autolock-k1.",
-            "合并PR2吧",
-            "PR2 没问题，合并吧",
-            "no-mistakes 跑完了直接合并 PR2",
-        ]
-        for msg in phrasings:
-            with self.subTest(msg=msg):
-                self.clear_log()
-                self.allowed(self.hook("userprompt", {"prompt": msg}))
-                self.allowed(self.bash(cmd))
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.proj), *args], env=git_env,
+                                  check=True, capture_output=True, text=True).stdout.strip()
 
-    def test_lenient_pr_approval_refuses_missing_wrong_pr_negated_stale_and_afk(self):
-        cmd = self.setup_pr_landing()
-        # No line at all
-        self.denied(self.bash(cmd), "no matching approval")
+        git("init", "-q", "-b", "main")
+        git("commit", "--allow-empty", "-qm", "base")
+        git("switch", "-q", "-c", branch)
+        git("commit", "--allow-empty", "-qm", "change")
+        sha = git("rev-parse", "HEAD")
+        git("switch", "-q", "main")
+        (self.home / "data" / "captain.md").write_text(f"## Projects\n{self.proj} | local-only | {yolo} | scratch\n")
+        return sha, f"orca orchestration send --to dispatch:ctx_1 --body 'Land {self.proj} main {branch} {sha}'"
 
-        # Different PR number or substring number
-        for msg in (
-            "合并 PR3",
-            "merge PR20",
-            "land #12",
-            "合并 https://github.com/demo/repo/pull/20",
-            "merge fm/autolock-k1-extra",
-        ):
-            with self.subTest(wrong_target=msg):
-                self.clear_log()
-                self.allowed(self.hook("userprompt", {"prompt": msg}))
-                self.denied(self.bash(cmd), "no matching approval")
-
-        # Negated verbs (both alone and revoking an earlier approval)
-        for msg in (
-            "不要合并 PR2",
-            "先别合并 PR2",
-            "don't merge PR2",
-            "don’t merge PR2",
-            "won't merge PR2",
-            "shouldn’t merge PR2 yet",
-            "不用合并 PR2",
-            "PR2 不用合并",
-            "无需合并 PR2",
-            "do not merge https://github.com/demo/repo/pull/2",
-            "PR2 先别合并，等我看完",
-            "不要合并 PR2，等 CI 绿了再合并",
-        ):
-            with self.subTest(negated=msg):
-                self.clear_log()
-                self.say("合并 PR2")
-                self.allowed(self.bash(cmd))
-                self.allowed(self.hook("userprompt", {"prompt": msg}))
-                self.denied(self.bash(cmd), "hard rule 2")
-
-        # Older than 24h
-        self.clear_log()
-        self.say("合并 PR2", age=90000)
-        self.denied(self.bash(cmd), "hard rule 2")
-
-        # Away mode still refuses even with fresh approval or yolo waiver
-        self.clear_log()
-        self.say("合并 PR2")
-        (self.home / "state" / "afk.md").write_text("away\n")
-        self.denied(self.bash(cmd), "no landing while away")
-        (self.home / "data" / "captain.md").write_text(f"## Projects\n{self.proj} | direct-PR | on | test\n")
-        self.denied(self.bash(cmd), "no landing while away")
-
-        # Yolo waiver still works when not away and log is empty
-        (self.home / "state" / "afk.md").unlink()
-        self.clear_log()
+    def test_pr_land_order_without_captain_log_follows_verify_ready(self):
+        sha, url, cmd = self.setup_pr_landing()
+        # No captain-log.md entry at all: green verify ready allows the Land order
+        self.assertFalse((self.home / "state" / "captain-log.md").exists())
         self.allowed(self.bash(cmd))
+        # Red checks fail verify ready
+        self.env["CHECKS"] = "1"
+        self.denied(self.bash(cmd), "cannot verify landing")
+        # Head mismatch fails verify ready
+        self.env.update(CHECKS="0", PR=f"{'0' * 40} main fm/autolock-k1 open")
+        self.denied(self.bash(cmd), "mismatch")
+        # Malformed or multi-line Land order is refused
+        self.denied(self.bash("orca orchestration send --to dispatch:ctx_1 --body 'Land fm/autolock-k1'"), "hard rule 2")
+        self.denied(self.bash(f"orca orchestration send --to dispatch:ctx_1 --body 'hi\nLand {self.proj} main fm/autolock-k1 {sha} {url}'"), "hard rule 2")
+
+    def test_brief_and_send_with_approval_words_without_negation_are_allowed(self):
+        self.allowed(self.start(
+            f"ship\n{self.proj}\nDelivery: local-only\nNever address the captain.\n"
+            "Delete branch fml-land-approval-align and merge the cleanup notes.\n"
+        ))
+        self.allowed(self.start("Delete merged branch fml-land-approval-align after verification.\n"))
+        self.allowed(self.bash("orca orchestration send --to dispatch:ctx_1 --body 'Please merge PR #2 and land the branch once ready'"))
+        self.allowed(self.bash("orca orchestration send --to dispatch:ctx_1 --body '合并 PR 2，并入 main'"))
+        self.allowed(self.bash("orca orchestration reply --id msg_a --body 'merge fm/x'"))
+
+    def test_away_mode_allows_green_pr_and_refuses_red_or_local_only(self):
+        sha, url, pr_cmd = self.setup_pr_landing()
+        (self.home / "state" / "afk.md").write_text("away: merge PR #2 if green\n")
+        # Green PR while away is allowed by the guard
+        self.allowed(self.bash(pr_cmd))
+        # Red checks while away are refused
+        self.env["CHECKS"] = "1"
+        self.denied(self.bash(pr_cmd), "cannot verify landing")
+        # Head mismatch while away is refused
+        self.env.update(CHECKS="0", PR=f"{'1' * 40} main fm/autolock-k1 open")
+        self.denied(self.bash(pr_cmd), "mismatch")
+
+    def test_away_mode_refuses_local_only_landing_even_with_yolo(self):
+        _, local_cmd = self.setup_local_landing(yolo="off")
+        # Present captain with no captain-log: local-only Land order with clean ready checkout passes
+        self.allowed(self.bash(local_cmd))
+        # While away: local-only Land order is refused with yolo off or on
+        (self.home / "state" / "afk.md").write_text("away: land local branch if clean\n")
+        self.denied(self.bash(local_cmd), "local-only")
+        (self.home / "data" / "captain.md").write_text(f"## Projects\n{self.proj} | local-only | on | scratch\n")
+        self.denied(self.bash(local_cmd), "local-only")
 
 
 class Records(GuardBase):
-    def test_captain_prompts_are_logged_but_wakes_are_not(self):
+    def test_userprompt_hook_is_a_noop_and_never_writes_captain_log(self):
         self.lock(os.getpid())
-        self.hook("userprompt", {"prompt": "merge fm/calc-add please"})
-        self.hook("userprompt", {"prompt": "[fml watch] ctx_1 has no activity. Not a captain message."})
-        self.hook("userprompt", {"prompt": "You have 1 orchestration message. Run orca orchestration check --run r"})
-        log = (self.home / "state" / "captain-log.md").read_text().splitlines()
-        self.assertEqual(len(log), 1)
-        self.assertIn("merge fm/calc-add please", log[0])
+        self.allowed(self.hook("userprompt", {"prompt": "merge fm/calc-add please"}))
+        self.assertFalse((self.home / "state" / "captain-log.md").exists())
 
     def test_codex_bash_result_is_a_string(self):
         self.lock(os.getpid())

@@ -26,8 +26,8 @@ A second session stays read-only until restarted after the holder exits.
 The launchers `fml claude`, `fml codex` and `fml agy` exit with code 75 on contention.
 For agy, review `.agents/hooks.json` and trust the workspace in the CLI. The installer leaves user trust settings alone.
 agy injects context at SessionStart, checks commands and native delegation at PreToolUse and checks the watcher at Stop.
-Only Claude and Codex hooks automatically record prompts and worker starts.
-Landing orders require a single-line `Land PROJECT BASE BRANCH SHA [PR_URL]`, refuse while away, run live `fml verify ready` on the exact head, and (unless project `yolo` is on) require a captain message within 24 hours containing an unnegated landing verb (`merge`, `land`, `合并`, `并入`) and naming the branch, PR number (`PR2`, `PR 2`, `PR #2`, `#2`) or PR URL, with surrounding text allowed.
+Only Claude and Codex hooks automatically record worker starts.
+Landing orders use the single-line `Land PROJECT BASE BRANCH SHA [PR_URL]` path, which runs live `fml verify ready` on the exact head and refuses local-only landing while `state/afk.md` exists; whether a captain message (or away words in `state/afk.md`) approves a green PR is supervisor judgment, matching Firstmate (no text classifier reads prompts or briefs).
 Worktree teardown (`orca worktree rm --worktree path:DIR`) requires a clean tree and allows HEAD only when it is an ancestor of local `main`/`master`, reachable from a remote-tracking ref outside the `no-mistakes` mirror, or equal to / contained in a merged PR head on `origin` (failing closed on lookup errors; `--force` is always refused).
 The optional status button uses the checkout containing `orca-plugin/fml-button` and runs `./bin/fml` there.
 

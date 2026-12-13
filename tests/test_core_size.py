@@ -7,11 +7,11 @@ from pathlib import Path
 from helpers import ALL_SKILLS, CLIENT_SKILLS, ROOT, frontmatter
 
 CORE = ROOT / "home" / "AGENTS.md"
-LIMIT = 3400  # ~3.3 KB: 3277 + the READ-ONLY session line rule
+LIMIT = 3500  # ~3.4 KB: 3400 + Firstmate captain-instruction precedence parity
 
 
 class Core(unittest.TestCase):
-    def test_always_loaded_core_is_under_3_2kb(self):
+    def test_always_loaded_core_is_under_3_5kb(self):
         self.assertLess(len(CORE.read_bytes()), LIMIT)
 
     def test_claude_md_is_a_pointer_to_agents_md(self):
