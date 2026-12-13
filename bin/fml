@@ -1,7 +1,7 @@
 #!/bin/sh
 # fml - firstmate-lite supervisor, private context and home lock.
 #   fml [claude|codex|agy|gemini] [--force] [--dry-run] [-- harness args...]
-#   fml context [--hook]       print captain prefs, held decisions, open work, mode
+#   fml context [--hook]       print captain prefs, held decisions, open work, mode (--hook claims a free lock first)
 #   fml lock status|release    inspect or clear the per-home session lock
 #   fml inbox note TEXT | list | reply [--] ID [--] TEXT... | reply ID - (stdin) | receipts
 #   fml hold ID TEXT [--until YYYY-MM-DD] | answer ID TEXT [--release]

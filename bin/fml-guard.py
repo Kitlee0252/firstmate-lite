@@ -7,7 +7,8 @@ Run through `fml` (`fml hook <event>`, and the home watcher `fml` starts at laun
                                   merge/publish, worktree teardown safety, landing without the captain's word
   hook posttool      PostToolUse  record every worker-start in data/backlog.md
   hook userprompt    UserPromptSubmit  append the captain's words to state/captain-log.md
-  hook sessionstart  SessionStart / Stop  make sure the home watcher is alive (backstop)
+  hook sessionstart  SessionStart / Stop  claim a free session lock (SessionStart only), then make sure
+                                  the home watcher is alive (backstop)
   ensure             start the home watcher unless it is already running (called by fml at launch)
   watch              the home watcher: wake the supervisor's Orca terminal about stalled workers
 
