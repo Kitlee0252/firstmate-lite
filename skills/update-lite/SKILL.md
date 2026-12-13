@@ -5,8 +5,19 @@ description: Update this firstmate-lite install and review Firstmate upstream ch
 
 # update-lite
 
-`SKILL_DIR` is this skill's directory; the repo root is two levels above its real path (`source.json`, `docs/MAPPING.md`, `install.sh`). Nothing here touches a project, a running worker, or the Firstmate checkout (read-only).
+Resolve this skill's real directory and go up two levels to the lite checkout containing `source.json`.
+Keep the supervisor lock and respect read-only sessions.
 
-1. **Report the install.** `git -C <repo> status --short` and `git -C <repo> log --oneline -3`. Update only on the captain's word: `git -C <repo> pull --ff-only` (never merge, rebase or stash), then `<repo>/install.sh` (idempotent). A running session keeps the AGENTS.md and skills it already loaded, so tell the captain to restart the supervisor (`fml`) for changes to apply.
-2. **Check upstream.** `python3 SKILL_DIR/scripts/upstream.py` diffs the local Firstmate checkout from the baseline in `source.json` to HEAD, restricted to the watched paths, and classifies each changed file with `docs/MAPPING.md` as `kept` (port needed), `orca` (Orca owns it; informational) or `dropped` (ignore), flagging unmapped paths. `--remote` compares public upstream main instead, using a throwaway bare clone. `--ref <sha>` picks another target. It never fetches into or updates the Firstmate checkout.
-3. **Port by worker.** Summarise for the captain only what touches `kept` rows or is unmapped. If porting is wanted, dispatch a ship worker on this repo with the report, the affected MAPPING rows and the rule "preserve every always-loaded safety rule; keep `home/AGENTS.md` under 3 KB; update MAPPING.md and `source.json` baseline SHAs only after the ported change passes `tests/run.sh`". Do not edit the repo yourself and do not auto-apply upstream text.
+1. Report the checkout status and latest commit.
+   For in-place updates confirm `fml home` resolves to the checkout, the tree is clean, main tracks origin/main and origin points to the approved public firstmate-lite repository on GitHub.
+   Stop on mismatch or divergence and preserve local work.
+   Only on explicit approval run `git -C "<repo>" pull --ff-only` then, on success, `"<repo>/install.sh" --home "<repo>"`.
+   For an explicitly separate installation preserve its configured home as the install target.
+   Report conflicts and restart requirements, as loaded instructions persist until the next session.
+2. From the checkout run `python3 skills/update-lite/scripts/upstream.py --remote --strict` to compare public Firstmate main in a temporary bare repository.
+   Without `--remote` the script checks a local Firstmate checkout against its own baseline.
+   Neither check merges Firstmate into lite.
+3. Report kept and unmapped changes for review.
+   On approval dispatch a ship worker with the report and the porting checklist in `docs/MAINTENANCE.md`.
+   Preserve every safety rule and follow `CONTRIBUTING.md`.
+   Never auto-apply upstream changes or advance a baseline before tests pass.

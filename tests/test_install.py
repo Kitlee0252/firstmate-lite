@@ -59,6 +59,25 @@ class Install(unittest.TestCase):
         self.assertEqual((repo / "data/captain.md").read_text(), "private")
         self.assertEqual(git("status", "--porcelain", "-uall"), "")
 
+        # Simulate an updated public main in a local bare remote.
+        git("branch", "-M", "main")
+        git("switch", "-c", "fixture")
+        (repo / "home/AGENTS.md").write_text("updated contract\n")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qam", "update")
+        origin = self.h / "origin.git"
+        call("git", "init", "--bare", "-q", origin)
+        call("git", "-C", origin, "fetch", repo, "refs/heads/fixture:refs/heads/main")
+        git("switch", "main")
+        git("remote", "add", "origin", origin)
+        git("fetch", "origin")
+        git("branch", "--set-upstream-to=origin/main")
+        git("pull", "--ff-only")
+        call(*install)
+        self.assertEqual((repo / "AGENTS.md").read_text(), "updated contract\n")
+        for name in ("data/captain.md", "state/note", "config/local"):
+            self.assertEqual((repo / name).read_text(), "private")
+        self.assertEqual(git("status", "--porcelain", "-uall"), "")
+
         repo = repo.rename(self.h / "moved")
         for scope in (".agents", ".claude"):
             for skill in ALL_SKILLS:

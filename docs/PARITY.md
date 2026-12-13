@@ -1,6 +1,6 @@
 # Capability audit
 
-Baseline Firstmate `bde24c7f`, Orca macOS 1.4.305, 2026-12-13.
+Firstmate baselines in `source.json`, Orca macOS 1.4.305, 2026-12-13.
 The unit is the outcome for one supervisor home.
 A native operation can still need a local admission check.
 `Lite` means local code or skill, `Orca` means native, `Both` means shared responsibility, `Gap` marks a missing option, and `N/A` marks an implementation or service outside this deployment.
@@ -22,6 +22,7 @@ Use [TESTS.md](TESTS.md) for observed delivery and harness behavior.
 
 | Capability | Original mechanism | Current mechanism | Verdict | Evidence |
 |---|---|---|---|---|
+| Contributor practice | CONTRIBUTING.md, Actions | README links contribution rules and full CI for PRs and main pushes | Lite | tests/run.sh |
 | Home setup, private overrides | A2, C FM_HOME, fm-bootstrap.sh | `install.sh --home DIR`, `FML_HOME=DIR fml home`, tracked hashes protect edits | Lite | test_install.py |
 | Supervisor choice and core | A3-4, harness-adapters | `fml claude`, `fml codex`, `fml agy`, `--dry-run` | Lite | test_fml.py, test_core_size.py, agy live out of scope |
 | Single writer and read-only recovery | fm-session-lock-lib.sh | `fml lock status`, exit 75 and `fml hook pretool` | Lite | test_guard.py Pretool, test_parity.py |
@@ -29,8 +30,8 @@ Use [TESTS.md](TESTS.md) for observed delivery and harness behavior.
 | Keep supervisor out of code and publishing | A1, fm-guard.sh | `fml hook pretool` covers project edits, contract, Git, publishing and steering, `fml allow-edit PATH` is an operator exception | Lite | Pretool, trusted C/X hooks only |
 | Identify project and machine | project-management, docs/orca-backend.md Setup | `orca status --json`, `orca repo add --path DIR`, `orca project setups --project ID` and captain.md | Both | CLI, S/placement-and-remote |
 | Create or retire project | project-management Add, Create, Remove | `orca project setup-clone --project ID --host local --url URL --destination DIR`, `orca repo hide --repo path:DIR` or `orca project setup-delete --setup ID` with explicit consent | Both | setup-delete removes registration, hide changes view only |
-| Scope, delivery default, diagnosis | A7, diagnostic-reasoning | `firstmate-lite/references/dispatch.md` selects scout or ship, mode and evidence per request | Lite | A7 Intake and authority |
-| Concrete task profile | A4, fm-dispatch-resolve.sh | `O worker-start --environment local --agent A --model M --effort E --worktree current --spec-file FILE`, optional Dispatch rules | Both | S Recipe, Parity route test |
+| Scope, delivery default, diagnosis | A7, diagnostic-reasoning | `firstmate-lite/references/dispatch.md` selects scout or ship, mode and evidence per request | Lite | test_parity.py covers remote defaults, conditional modes and yolo off |
+| Concrete task profile | A4, fm-dispatch-resolve.sh | `O worker-start --environment local --agent A --model M --effort E --worktree current --spec-file FILE`, optional Dispatch rules | Both | S Recipe, Parity route test, account quota selection excluded |
 | Installed harness and authentication | C Worker account pin | `orca agent installed --json`, `orca account list --agent codex`, operator `orca account select --agent codex --account ID` | Orca | account select changes subsequent launches on host |
 | Isolated concurrent pins and quota ranking | quota-array-dispatch, fm-quota* | No worker-start account option or quota ranker in schema, explicit selection only | Gap | account list, worker-start options, decision below |
 | Required instructions and constraints | A11, fm-brief.sh | `O task-create --spec-file FILE` or `O worker-start --spec-file FILE --agent A --worktree current`, Brief include and ship checks | Both | Parity route and incomplete-ship tests, rules apply at creation |
@@ -42,7 +43,7 @@ Use [TESTS.md](TESTS.md) for observed delivery and harness behavior.
 | Questions and answers | A8, fm-pending-reply-lib.sh | `O ask --question Q`, `O reply --id MSG --body-file FILE` | Orca | S When Orca wakes you |
 | Task blocks and release | A10, fm-captain-hold.sh | `O gate-create --task T --question Q`, `O gate-list --run R`, `O gate-resolve --id G --resolution TEXT` | Orca | gate-create blocks a task, gate-resolve resolves a pending gate |
 | Captain holds outside a Run, dated reminders and release | docs/captain-hold-lifecycle.md, fm-captain-hold.sh | `fml hold ID TEXT --until YYYY-MM-DD`, `fml answer ID TEXT --release` and native gate or reply where needed | Both | Parity rehold test, native gate has no date or off-Run target |
-| Busy or offline human notes and replies | fm-inbox.sh note, status, receipts | `fml inbox note TEXT`, `fml inbox list`, `fml inbox reply ID TEXT`, `fml inbox receipts`, `fml context` | Lite | O inbox previews recipient mail, Parity busy capture |
+| Busy or offline human notes and replies | fm-inbox.sh note, status, receipts | `fml inbox note TEXT`, `fml inbox list`, `fml inbox reply ID TEXT`, `fml inbox receipts`, `fml context` | Lite | O inbox previews recipient mail, Parity capture, literal options and stdin |
 | Durable dispatch receipts | A10, fm-record-* | `fml hook posttool` locks backlog update, deduplicates exact dispatch key | Lite | Records, Parity parallel receipts |
 | Context compaction at ~200k tokens | fm-warm-compact-lib.sh (idle-gated, never fired for an Orca primary) | Claude native `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` in the home `settings.json` env (plus `fml` export); Codex native `model_auto_compact_token_limit=200000` via `fml codex` launch `-c`, never `~/.codex`; `FML_COMPACT_TOKENS` overrides | Lite | test_install.py, test_fml.py compact tests (Claude Code 2.1.346 and codex-cli 0.177.3 checked) |
 | Restart, earlier runs and missed mail | A5, docs/architecture.md Restart-proof | `O run-current`, `O run-show --id R`, `O inbox --terminal run:R --full`, watcher reads recorded runs | Both | S/coordinator-loop Several Runs, HomeWatcher |
@@ -63,7 +64,7 @@ Use [TESTS.md](TESTS.md) for observed delivery and harness behavior.
 | Away authority, return and quiet | away-quiet-supervision | `/afk`, `/quiet`, `fml context` plus native wakes | Both | skills/afk and quiet, no new merge authority |
 | Visual review and feedback | lavish-url, process-event-sources | `/lavish-url`, `lavish-axi` and one named receiver, `O ask --question Q` for a hosted round | Both | test_lavish.py, board input is evidence |
 | Scheduled/event follow-ups | C Process-event publish once | `orca automations create --name NAME --trigger daily --prompt TEXT --provider claude --workspace path:DIR`, `orca automations runs --id ID` | Orca | CLI references/automations.md, distinct from waking a locked supervisor |
-| Updating and upstream review | A12, updatefirstmate | `/update-lite`, `python3 skills/update-lite/scripts/upstream.py --strict` | Lite | test_mapping.py flags unknown scripts |
+| Updating and upstream review | A12, updatefirstmate | `/update-lite` fast-forwards lite and reinstalls in place, `upstream.py --remote --strict` reviews Firstmate | Lite | test_install.py, test_upstream.py, test_mapping.py |
 | Backend-specific adapters and presentation | C Runtime backend, Pi supervision branch, Calm | Orca workspace plus CLI supervisor only | N/A | docs/orca-backend.md, no alternate runtime administration |
 | Self-publication and development labs | firstmate-self-repo, CONTRIBUTING | No upstream publishing by this install | N/A | original repository contributor-only controls |
 | Persistent deputies and shared fleet | secondmate-provisioning, docs/remote-secondmates.md | `O worker-start --on SERVER --worktree SELECTOR --agent A --spec-file FILE` delegates individual work only | Gap | S/placement-and-remote, no inherited multi-home authority |

@@ -26,11 +26,12 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
 ## 安装（由 firstmate 在合并后执行）
 
 ```sh
-./install.sh --dry-run          # 先看会做什么
-./install.sh --remove-legacy    # 安装并移除旧 project-manager 的符号链接与 pm 启动器
+./install.sh --home "$PWD" --dry-run
+./install.sh --home "$PWD"
 ```
 
-安装器链接技能和启动器，维护合约、钩子和权限规则的副本，绝不覆盖已有的 `data/`。遇到冲突会报告并跳过（退出码 3）。卸载：`./install.sh --uninstall`（不会删除 `data/`、`state/`）。已在运行的会话不会自动换上新规则，更新后重启 `fml`。
+安装器链接技能和启动器，维护合约、钩子和权限规则的副本，绝不覆盖已有的 `data/`。遇到冲突会报告并跳过（退出码 3）。原地更新按 [update-lite](../skills/update-lite/SKILL.md) 先快进仓库再安装。
+卸载：`./install.sh --home "$PWD" --uninstall`（不会删除 `data/`、`state/`）。已在运行的会话不会自动换上新规则，更新后重启 `fml`。
 
 ## 几点说明
 

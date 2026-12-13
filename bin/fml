@@ -3,7 +3,7 @@
 #   fml [claude|codex|agy|gemini] [--force] [--dry-run] [-- harness args...]
 #   fml context [--hook]       print captain prefs, held decisions, open work, mode
 #   fml lock status|release    inspect or clear the per-home session lock
-#   fml inbox note TEXT | list | reply ID TEXT | receipts
+#   fml inbox note TEXT | list | reply [--] ID [--] TEXT... | reply ID - (stdin) | receipts
 #   fml hold ID TEXT [--until YYYY-MM-DD] | answer ID TEXT [--release]
 #   fml verify ready|landed PROJECT BASE BRANCH SHA [PR_URL]
 #   fml home                   print the supervisor home path

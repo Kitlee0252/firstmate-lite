@@ -27,6 +27,57 @@ class Parity(GuardBase):
         self.assertIn("saved", self.fml("inbox", "receipts"))
         self.fml("inbox", "reply", key, "overwrite", ok=False)
 
+    def test_inbox_reply_options_preserve_pending_and_literal_text(self):
+        self.lock(os.getpid())
+        key = self.fml("inbox", "note", "question").strip()
+        for args in (["--help"], ["-h"], ["--invalid"], ["--"], ["-", "extra"], [" "], []):
+            self.fml("inbox", "reply", key, *args, ok=False)
+            self.assertIn(key, self.fml("inbox", "list"))
+        self.fml("inbox", "reply", key, "--", "--help", "literal")
+        self.assertIn("--help literal", self.fml("inbox", "receipts"))
+        key = self.fml("inbox", "note", "question").strip()
+        self.fml("inbox", "reply", "--", key, "-")
+        self.assertIn(key + " -\n", self.fml("inbox", "receipts"))
+        key = self.fml("inbox", "note", "question").strip()
+        p = subprocess.run([FML, "inbox", "reply", key, "-"], input="a\nb\n", text=True,
+                           env=self.env, cwd=self.home, capture_output=True, timeout=5)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(key + " a\nb\n\n", self.fml("inbox", "receipts"))
+
+    def test_ship_policy_defaults_and_explicit_overrides(self):
+        self.lock(os.getpid())
+        prefs = self.home / "data/captain.md"
+        prefs.write_text(f"## Projects\n{self.proj}\n")
+
+        def ship(mode, surface="", verb="worker-start --spec"):
+            brief = f"ship\n{self.proj}\nDelivery: {mode}\n{surface}\nNever address the captain."
+            return self.bash(f"orca orchestration {verb} '{brief}'")
+
+        self.denied(self.bash("orca orchestration send --subject promote --body 'direct-PR'"))
+        self.denied(ship("local-only"))
+        run(["git", "-C", self.proj, "init", "-q"], env=self.env, check=True)
+        self.allowed(ship("local-only"))
+        self.denied(ship("direct-PR", "Surface: internal-only"))
+        run(["git", "-C", self.proj, "remote", "add", "origin", "https://github.com/demo/repo"],
+            env=self.env, check=True)
+        self.denied(ship("local-only"))
+        for policy in ("", "no-mistakes-prod-only"):
+            prefs.write_text(f"## Projects\n{self.proj} | {policy} | off\n")
+            self.allowed(ship("direct-PR", "Surface: internal-only"))
+            self.denied(ship("no-mistakes", "Surface: internal-only"))
+            self.denied(ship("no-mistakes-prod-only"))
+            self.denied(ship("no-mistakes\nDelivery: direct-PR"))
+            for surface in ("", "tools/internal-only.py", "Surface: mixed", "Surface: uncertain",
+                            "Surface: product-facing", "Surface: internal-only\nSurface: mixed"):
+                self.allowed(ship("no-mistakes", surface))
+                self.denied(ship("direct-PR", surface))
+            self.denied(ship("direct-PR", "Surface: mixed", "send --subject promote --body"))
+        for mode in ("local-only", "no-mistakes", "direct-PR"):
+            prefs.write_text(f"## Projects\n{self.proj} | {mode}\n")
+            self.allowed(ship(mode, "Surface: internal-only"))
+        prefs.write_text(f"## Projects\n{self.proj} | typo\n")
+        self.denied(ship("no-mistakes"))
+
     def test_rehold_dated_release_and_close(self):
         self.fml("hold", "key", "choose", ok=False)
         self.lock(os.getpid())
@@ -104,6 +155,15 @@ class Parity(GuardBase):
         brief.write_text(brief.read_text() + "Always test.\n")
         self.denied(self.bash(start), "model-x")
         self.allowed(self.bash(start + " --model model-x --effort high"))
+        brief.write_text(f"  ship\n{self.proj}\nlocal-only\nNever address the captain.\nAlways test.\n")
+        self.denied(self.bash(start), "model-x")
+        self.allowed(self.bash(start + " --model model-x --effort high"))
+
+    def test_steering_send_that_starts_with_ship_is_not_a_brief(self):
+        self.lock(os.getpid())
+        steer = "orca orchestration send --to dispatch:ctx_a --body 'Ship only the parser fix; drop the CLI change.'"
+        self.allowed(self.bash(steer))
+        self.denied(self.bash(steer.replace("send", "send --subject promote")), "ship brief")
 
     def test_local_landing_requires_approved_exact_head_and_durable_proof(self):
         def git(*args):
@@ -117,6 +177,7 @@ class Parity(GuardBase):
         git("switch", "main")
         self.lock(os.getpid())
         args = [self.proj, "main", "fm/job", sha]
+        (self.home / "data/captain.md").write_text(f"## Projects\n{self.proj}\n")
         self.fml("verify", "ready", *args)
         self.fml("verify", "landed", *args, ok=False)
         cmd = f"orca orchestration send --to dispatch:ctx_a --body 'Land {self.proj} main fm/job {sha}'"
@@ -149,6 +210,13 @@ class Parity(GuardBase):
         self.env.update(CHECKS="0")
         self.fml("verify", "ready", *args)
         self.fml("verify", "ready", *args[:-1], args[-1].replace("demo","other"), ok=False)
+        self.lock(os.getpid())
+        for policy in ("no-mistakes-prod-only", ""):
+            (self.home / "data/captain.md").write_text(f"## Projects\n{self.proj} | {policy}\n")
+            self.fml("verify", "ready", *args)
+            self.fml("verify", "ready", *args[:-1], ok=False)
+            cmd = f"orca orchestration send --to dispatch:ctx_a --body 'Land {self.proj} main topic {sha} {args[-1]}'"
+            self.denied(self.bash(cmd), "no matching approval")
         self.env.update(PR=f"{sha} main changed open")
         self.fml("verify", "ready", *args, ok=False)
         self.env.update(PR=f"{sha} main topic merged")

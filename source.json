@@ -1,10 +1,10 @@
 {
   "upstreamUrl": "https://github.com/kunchenguid/firstmate.git",
-  "upstreamMain": "5091e53005fb96dc7f04ef151b36e572f38dbc76",
+  "upstreamMain": "ac21569169f3f14bdb59a19e87f1ea9e554207f7",
   "firstmate": "bde24c7f9d69a42c916b73b87e2b6a32392d8963",
   "paths": ["AGENTS.md", "CLAUDE.md", ".agents/skills", "skills", ".claude/settings.json", ".codex/hooks.json", "bin", "docs/supervision-protocols", "docs/configuration.md", "tests"],
   "mapping": "docs/MAPPING.md",
   "orca": "1.4.305",
   "claude": "2.1.346",
-  "reviewed": "2026-12-12"
+  "reviewed": "2026-12-13"
 }

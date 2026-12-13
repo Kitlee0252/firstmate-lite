@@ -100,7 +100,12 @@ class Pretool(GuardBase):
 
     def test_update_lite_may_fast_forward_only_the_lite_checkout(self):
         lite = Path(FML).resolve().parents[1]
+        self.denied(self.bash(f"git -C {lite} pull --ff-only"))
+        self.lock(os.getpid())
         self.allowed(self.bash(f"git -C {lite} pull --ff-only"))
+        self.denied(self.bash(f"git -C {lite}/docs pull --ff-only"))
+        self.denied(self.bash(f"git -C {lite} pull --ff-only other main"))
+        self.denied(self.bash(f"git -C {lite} pull --ff-only --rebase"))
         self.denied(self.bash(f"git -C {self.proj} pull --ff-only"), "hard rule")
         self.denied(self.bash(f"git -C {lite} pull"), "hard rule")
 
