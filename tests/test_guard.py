@@ -90,6 +90,32 @@ class Pretool(GuardBase):
         self.allowed(self.bash(f"echo x >> {self.home}/data/learnings.md"))
         self.allowed(self.bash(f"cat {self.proj}/a.py | head -3; ls {self.proj}"))
 
+    def test_registered_home_shell_writes_require_lock_and_respect_protected_records(self):
+        with (self.home / "data/captain.md").open("a") as captain:
+            captain.write(f"{self.home} | local-only | off | supervisor\n")
+        writes = ("sed -i '' 's/old/new/' data/backlog.md", "echo entry >> data/backlog.md",
+                  'echo on > "state/quiet"')
+        for cmd in writes:
+            self.denied(self.bash(cmd), "supervisor lock")
+        self.lock(os.getpid())
+        for cmd in writes:
+            self.allowed(self.bash(cmd))
+        for target in ("AGENTS.md", "bin/fml", self.proj / "README"):
+            self.denied(self.bash(f"echo x >> {target}"))
+        for target in ("session.lock", "captain-log.md", "watch.pid", "inbox/note"):
+            self.denied(self.bash(f"echo x >> state/{target}"), "protected supervisor record")
+
+    def test_quoted_redirect_text_is_not_a_shell_write(self):
+        with (self.home / "data/captain.md").open("a") as captain:
+            captain.write(f"{self.home} | local-only | off | supervisor\n")
+        self.lock(os.getpid())
+        for body in ("'example >> AGENTS.md inside a message'", '"literal > AGENTS.md text"',
+                     r'"escaped \"quote\" >> AGENTS.md here"'):
+            cmd = f"orca orchestration send --to dispatch:ctx_1 --body {body}"
+            self.allowed(self.bash(cmd))
+            self.denied(self.bash(cmd + f' >> "{self.proj}/a b.md"'), "project clone")
+        self.denied(self.bash('echo ">> harmless" > "state"/session.lock'), "protected supervisor record")
+
     def test_state_changing_git_and_gh_are_refused_reads_are_not(self):
         for cmd in ("git commit -am x", f"git -C {self.proj} push origin main", "git merge --ff-only fm/x", "git reset --hard",
                     "git worktree remove /x", "gh pr merge 12", "gh-axi pr create --title x", "git checkout -b y", "npm publish"):
@@ -168,7 +194,16 @@ class Pretool(GuardBase):
 
     def test_seatbelt_context_hint_never_authorizes_a_hook(self):
         self.lock(self.sleeper.pid)
-        self.env.update(CODEX_SANDBOX="seatbelt", FML_CODEX_LOCK=(self.home / "state/session.lock").read_text().strip())
+        self.env.update(CODEX_SANDBOX="seatbelt", FML_HOLDS_LOCK="1",
+                        FML_CODEX_LOCK=(self.home / "state/session.lock").read_text().strip())
+        self.denied(self.bash("orca orchestration worker-start --help"), "supervisor lock")
+
+    def test_a_path_override_cannot_forge_the_parent_pid(self):
+        self.lock(self.sleeper.pid)
+        ps = self.t / "ps"
+        ps.write_text(f"#!/bin/sh\necho {self.sleeper.pid}\n")
+        ps.chmod(0o755)
+        self.env["PATH"] = f"{self.t}:{self.env['PATH']}"
         self.denied(self.bash("orca orchestration worker-start --help"), "supervisor lock")
 
     def test_codex_quoted_redirects_and_patch_moves(self):
@@ -232,12 +267,14 @@ class Records(GuardBase):
         self.assertIn("merge fm/calc-add please", log[0])
 
     def test_codex_bash_result_is_a_string(self):
+        self.lock(os.getpid())
         payload = {"tool_name": "Bash", "tool_input": {"command": "orca orchestration worker-start --json"},
                    "tool_response": '{"ok":true,"result":{"dispatchId":"ctx_a","taskId":"task_b","runId":"run_c"}}\n'}
         self.allowed(self.hook("posttool", payload))
         self.assertIn("run_c / task_b / ctx_a", (self.home / "data/backlog.md").read_text())
 
     def test_worker_start_is_recorded_in_the_backlog_once(self):
+        self.lock(os.getpid())
         out = json.dumps({"ok": True, "result": {"runId": "run_1", "taskId": "task_2", "dispatchId": "ctx_3"}})
         payload = {"tool_name": "Bash", "tool_input": {"command": "orca orchestration worker-start --spec-file b.md --json"},
                    "tool_response": {"stdout": out, "stderr": ""}}
@@ -401,16 +438,16 @@ class HomeWatcher(GuardBase):
         self.assertEqual(pf.read_text().split(), first)  # idempotent: the backstop hook never doubles it
         os.kill(int(first[0]), 15)  # the watcher died: the Stop/SessionStart hook brings it back
         self.assertTrue(self.wait_for(lambda: not self._alive(first[0])))
-        p = self.hook("stop", {}, env={**self.env, "FML_HOLDS_LOCK": "1"})
+        self.lock(os.getpid())  # the real ancestor of the Stop hook
+        p = self.hook("stop", {})
         self.assertEqual(p.returncode, 0, p.stderr)
         again = pf.read_text().split()
         self.assertNotEqual(again[0], first[0])
-        self.sleeper.kill()  # the session ends: the watcher exits by itself
-        self.sleeper.wait()
+        (self.home / "state/session.lock").unlink()  # ownership ends
         self.assertTrue(self.wait_for(lambda: not self._alive(again[0])))
 
     def test_the_backstop_does_nothing_for_a_session_without_the_lock(self):
-        p = self.hook("sessionstart", {}, env={**self.env, "FML_HOLDS_LOCK": "0"})
+        p = self.hook("sessionstart", {})
         self.assertEqual(p.returncode, 0)
         self.assertFalse((self.home / "state" / "watch.pid").exists())
 

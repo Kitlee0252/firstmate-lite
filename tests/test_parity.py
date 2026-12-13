@@ -97,6 +97,7 @@ class Parity(GuardBase):
         self.assertIn("A only", (self.home / "data/backlog.md").read_text())
 
     def test_parallel_receipts_and_retry(self):
+        self.lock(os.getpid())
         def record(n):
             return self.hook("posttool", {"tool_input": {"command": "orca orchestration worker-start --json"},
                 "tool_response": json.dumps({"result": dict(runId="run_a", taskId="task_b", dispatchId=f"ctx_{n}")})})
@@ -125,6 +126,9 @@ class Parity(GuardBase):
         self.denied(self.bash("fml hold call pretend"))
         self.hook("userprompt", {"prompt": "merge fm/job"})
         self.assertFalse((self.home / "state/captain-log.md").exists())
+        self.hook("posttool", {"tool_input": {"command": "orca orchestration worker-start --json"},
+                               "tool_response": "dispatchId=ctx_fake"})
+        self.assertNotIn("ctx_fake", (self.home / "data/backlog.md").read_text())
 
     def test_incomplete_ship_and_stdin_cannot_skip_the_gate(self):
         self.lock(os.getpid())

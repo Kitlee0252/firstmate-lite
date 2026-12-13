@@ -24,10 +24,10 @@ Use [TESTS.md](TESTS.md) for observed delivery and harness behavior.
 |---|---|---|---|---|
 | Contributor practice | CONTRIBUTING.md, Actions | README links contribution rules and full CI for PRs and main pushes | Lite | tests/run.sh |
 | Home setup, private overrides | A2, C FM_HOME, fm-bootstrap.sh | `install.sh --home DIR`, `FML_HOME=DIR fml home`, tracked hashes protect edits | Lite | test_install.py |
-| Supervisor choice and core | A3-4, harness-adapters | `fml claude`, `fml codex`, `fml agy`, `--dry-run` | Lite | test_fml.py, test_core_size.py, agy live out of scope |
-| Single writer and read-only recovery | fm-session-lock-lib.sh | `fml lock status`, exit 75 and `fml hook pretool` | Lite | test_guard.py Pretool, test_parity.py |
+| Supervisor choice and core | A3-4, harness-adapters | `fml claude`, `fml codex`, `fml agy`, `--dry-run` | Lite | test_fml.py, test_core_size.py, test_session_start.py, [agy probe limits](TESTS.md#sessionstart-probes) |
+| Single writer and read-only recovery | fm-session-lock-lib.sh | SessionStart claims a live Claude or embedded Codex PID. Shared Codex servers stay read-only. Launchers exit 75 on contention. | Lite | test_session_start.py, test_guard.py Pretool, test_parity.py |
 | Startup, persisted modes, bounded memory | session-start-recovery, C Startup memory budget | `fml context` plus SessionStart, per-section bounds and truncation notice | Lite | Fml, Parity context tests |
-| Keep supervisor out of code and publishing | A1, fm-guard.sh | `fml hook pretool` covers project edits, contract, Git, publishing and steering, `fml allow-edit PATH` is an operator exception | Lite | Pretool, trusted C/X hooks only |
+| Keep supervisor out of code and publishing | A1, fm-guard.sh | `fml hook pretool` covers project edits, contract, Git, publishing and steering, `fml allow-edit PATH` is an operator exception | Lite | Pretool, trusted C/X hooks and agy shell commands |
 | Identify project and machine | project-management, docs/orca-backend.md Setup | `orca status --json`, `orca repo add --path DIR`, `orca project setups --project ID` and captain.md | Both | CLI, S/placement-and-remote |
 | Create or retire project | project-management Add, Create, Remove | `orca project setup-clone --project ID --host local --url URL --destination DIR`, `orca repo hide --repo path:DIR` or `orca project setup-delete --setup ID` with explicit consent | Both | setup-delete removes registration, hide changes view only |
 | Scope, delivery default, diagnosis | A7, diagnostic-reasoning | `firstmate-lite/references/dispatch.md` selects scout or ship, mode and evidence per request | Lite | test_parity.py covers remote defaults, conditional modes and yolo off |

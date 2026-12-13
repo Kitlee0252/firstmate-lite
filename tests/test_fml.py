@@ -71,17 +71,12 @@ class Fml(unittest.TestCase):
         p = self.fml("codex")
         self.assertEqual(p.stdout.splitlines()[0], "w=")  # not leaked to codex
 
-    def test_codex_sandbox_context_tracks_only_the_launch_lock(self):
-        # Seatbelt denies ps and kill -0. Run in a child that cannot walk the process tree.
-        tools = self.stub.parent / "tools"
-        tools.mkdir()
-        (tools / "ps").write_text("#!/bin/sh\nexit 1\n")
-        (tools / "ps").chmod(0o755)
+    def test_codex_context_tracks_only_the_launch_lock(self):
         self.stub.write_text(
             '#!/bin/sh\nexport CODEX_SANDBOX=seatbelt\n'
             'fml context | head -2\necho "1 codex 1" > state/session.lock\nfml context | head -2\n'
         )
-        p = self.fml("codex", env={**self.env, "PATH": f"{tools}:{FML.parent}:{os.environ['PATH']}"})
+        p = self.fml("codex", env={**self.env, "PATH": f"{FML.parent}:{os.environ['PATH']}"})
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("SESSION: holds the supervisor lock", p.stdout.splitlines()[1])
         self.assertIn("SESSION: READ-ONLY", p.stdout.splitlines()[3])
@@ -101,6 +96,19 @@ class Fml(unittest.TestCase):
         self.assertEqual(p.returncode, 127)
         self.assertFalse((self.home / "state" / "session.lock").exists())
 
+    def test_launcher_without_python3_fails_closed_with_a_reason(self):
+        bindir = Path(self.tmp.name) / "nopython"
+        bindir.mkdir()
+        for d in ("/bin", "/usr/bin"):
+            for tool in Path(d).iterdir():
+                if not tool.name.startswith("python") and not (bindir / tool.name).exists():
+                    (bindir / tool.name).symlink_to(tool)
+        p = self.fml("claude", env=self.env | {"PATH": str(bindir)})
+        self.assertEqual(p.returncode, 127)
+        self.assertIn("python3 is required", p.stderr)
+        self.assertNotIn("cwd=", p.stdout)
+        self.assertFalse((self.home / "state" / "session.lock").exists())
+
     def test_second_live_session_is_refused_then_force_takes_over(self):
         sleeper = subprocess.Popen(["sleep", "30"])
         try:
@@ -109,6 +117,7 @@ class Fml(unittest.TestCase):
             p = self.fml("claude")
             self.assertEqual(p.returncode, 75)
             self.assertIn("already active", p.stderr)
+            self.assertIn("use --force", p.stderr)
             self.assertIn("locked", self.fml("lock", "status").stdout)
             self.assertEqual(self.fml("claude", "--force").returncode, 0)
         finally:
@@ -161,7 +170,7 @@ class Fml(unittest.TestCase):
     def test_context_marks_a_session_without_the_lock_read_only(self):
         out = self.fml("context", "--hook").stdout
         self.assertIn("SESSION: READ-ONLY", out)
-        self.assertIn("not started by fml", out)
+        self.assertIn("no verified supervisor", out)
         sleeper = subprocess.Popen(["sleep", "30"])
         try:
             (self.home / "state").mkdir()
@@ -191,6 +200,7 @@ class Fml(unittest.TestCase):
         (repo / "bin").mkdir(parents=True)
         (repo / "home").mkdir()
         shutil.copy(FML, repo / "bin/fml")
+        shutil.copy(ROOT / "bin/fml-guard.py", repo / "bin/fml-guard.py")
         (repo / "home/AGENTS.md").write_text(text)
         link = Path(self.tmp.name) / "linkbin/fml"  # launched via a symlink, like ~/.local/bin/fml
         link.parent.mkdir(exist_ok=True)

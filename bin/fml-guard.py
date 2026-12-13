@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
+# Adapted from Firstmate (Kun Chen, MIT), bin/fm-{session-lock-lib,agy-process-lib,
+# sessionstart-agy,arm-pretool-check,cd-pretool-check,subagent-pretool-check}.sh.
 """fml-guard: the deterministic half of firstmate-lite, enforced by code instead of by the model.
 
 Run through `fml` (`fml hook <event>`, and the home watcher `fml` starts at launch). Stdlib only.
 
-  hook pretool       PreToolUse   deny by exit 2 + stderr (Claude, Codex): session lock, project edits,
+  hook pretool       PreToolUse   deny by exit 2 + stderr (Claude, Codex) or JSON on stdout (--agy):
+                                  session lock, project edits,
                                   merge/publish, worktree teardown safety, landing without the captain's word
   hook posttool      PostToolUse  record every worker-start in data/backlog.md
   hook userprompt    UserPromptSubmit  append the captain's words to state/captain-log.md
-  hook sessionstart  SessionStart / Stop  make sure the home watcher is alive (backstop)
+  hook sessionstart  SessionStart / Stop  claim a free session lock (SessionStart only), then make sure
+                                  the home watcher is alive (backstop)
   ensure             start the home watcher unless it is already running (called by fml at launch)
   watch              the home watcher: wake the supervisor's Orca terminal about stalled workers
 
-Env: FML_HOME (home dir), FML_HOLDS_LOCK (1 when fml found the lock holder in this process's
-ancestry), FML_SUP_PID, ORCA_TERMINAL_HANDLE, FML_WATCH_TICK / FML_STALL_SECS (watcher timing).
+Env: FML_HOME (home dir), FML_SUP_PID, ORCA_TERMINAL_HANDLE, FML_WATCH_TICK / FML_STALL_SECS (watcher timing).
 """
 import argparse
 import fcntl
@@ -23,11 +26,13 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 HOME = Path(os.environ.get("FML_HOME") or Path.home() / "home/projects/firstmate-lite").resolve()
 STATE = HOME / "state"
+LOCK = STATE / "session.lock"
 DATA = HOME / "data"
 LITE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 EXCEPTIONS = HOME / ".fml-exceptions"  # absolute paths the captain allowed the supervisor to edit; written only by the captain via `fml allow-edit`
@@ -62,33 +67,214 @@ def alive(pid):
     try:
         os.kill(int(pid), 0)
         return True
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, OverflowError):
         return False
 
 
 def lock_pid():
     try:
-        return int((STATE / "session.lock").read_text().split()[0])
-    except (OSError, ValueError, IndexError):
+        if LOCK.is_file() and not LOCK.is_symlink():
+            field = (LOCK.read_text().split() or [""])[0]
+            return int(field) if re.fullmatch(r"[1-9][0-9]*", field) else None
+    except (OSError, ValueError):
         return None
 
 
-def holds_lock():
-    v = os.environ.get("FML_HOLDS_LOCK")
-    if v is not None:
-        return v == "1"
-    lp = lock_pid()
-    if not alive(lp):
-        return False
-    a, n = os.getpid(), 0
-    while a and a > 1 and n < 12:
-        if a == lp:
+def acquire(pid, harness, force=False):
+    """Serialize stale-owner checks and publication across both entry points."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    directory = os.open(STATE, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if LOCK.is_symlink() or (LOCK.exists() and not LOCK.is_file()):
+            raise ValueError("session lock is not a regular file")
+        if LOCK.exists() and not force:
+            record = LOCK.read_text().strip()
+            owner = lock_pid()
+            if owner is None:
+                raise ValueError(f"invalid session lock record in {LOCK}; run fml lock release after confirming no supervisor is running")
+            if owner == pid:
+                return record
+            try:
+                os.kill(owner, 0)
+            except ProcessLookupError:
+                pass  # Only a confirmed dead PID is stale.
+            else:
+                raise ValueError(f"supervisor session already active in {HOME} (pid {owner}). Stay read-only there or use --force.")
+        stamp = f"{pid} {harness} {int(time.time())}"
+        with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as tmp:
+            try:
+                tmp.write(stamp + "\n")
+                tmp.flush()
+                os.replace(tmp.name, LOCK)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        return stamp
+    finally:
+        os.close(directory)
+
+
+def harness_name(command, args):
+    # Like Firstmate, match executable paths (including native Claude versions)
+    # and interpreter script names, never a harness mentioned in a prompt.
+    path, rest = Path(command.lower()), args[1:]
+    if path.name in ("node", "python", "python3", "sh", "bash") and len(args) > 1:
+        path, rest = Path(args[1].lower()), args[2:]
+    elif args[0].startswith("/"):
+        # Linux comm may contain only the version number of the Claude binary.
+        if "/claude/versions/" in args[0]:
+            path = Path(args[0])
+    if path.name == "claude" or "/claude/versions/" in str(path) or "/@anthropic-ai/claude-code/" in str(path):
+        return "claude"
+    if path.name in ("codex", "codex.js"):
+        if codex_server(rest):
+            raise ValueError("shared Codex server has no session PID here. Use codex --no-daemon or fml codex")
+        return "codex"
+    if Path(command).name not in ("fml", "sh", "bash", "zsh", "dash", "env", "timeout"):
+        raise ValueError("cannot identify a Claude, Codex or agy session")
+
+
+CODEX_SWITCHES = ("--no-daemon", "--yolo", "--search", "--full-auto", "--oss",
+                  "--dangerously-bypass-approvals-and-sandbox")
+
+
+def codex_server(args):
+    # Scan options and the subcommand slot, never the prompt after it.
+    value = False
+    for arg in args:
+        if arg in ("--managed-daemon", "app-server", "daemon"):
             return True
-        try:
-            a = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(a)], capture_output=True, text=True).stdout.strip() or 0)
-        except ValueError:
+        if arg.startswith("-"):
+            value = "=" not in arg and arg not in CODEX_SWITCHES
+        elif value:
+            value = False
+        else:
             return False
-        n += 1
+    return False
+
+
+def process_field(pid, field):
+    result = subprocess.run(["/bin/ps", "-ww", "-o", field, "-p", str(pid)],
+                            capture_output=True, text=True, errors="replace")
+    if result.returncode or not result.stdout.strip():
+        raise ValueError("cannot verify session ancestry")
+    return result.stdout.strip()
+
+
+def agy_process(pid, command):
+    name = Path(command).name
+    if name in ("agy", "antigravity"):
+        return True
+    if name != "exe" or sys.platform != "linux":
+        return False
+    # Only the Linux sandbox init uses this generic name. Inspect argv[0] alone.
+    argv0 = Path(os.fsdecode(Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0", 1)[0]))
+    return argv0.name == "agy" or "antigravity-cli" in argv0.parts
+
+
+def session_owner():
+    # Adapted from Firstmate's fm-session-lock-lib.sh (Kun Chen, MIT).
+    # Use the nearest Codex, or the outermost contiguous Claude process
+    # unless the model loop identifies itself within that chain.
+    pid = os.getppid()
+    claude = None
+    for _ in range(10):  # stay within the guard's 12-process ancestry check
+        if pid <= 1:
+            break
+        # BSD ps truncates comm unless it is the last column.
+        parent, command = process_field(pid, "ppid=,comm=").split(None, 1)
+        if claude and "claude" not in command.lower():
+            break
+        if agy_process(pid, command):
+            # Skip a command sandbox init only while its direct parent is also verified agy.
+            while Path(command).name == "exe" and int(parent) > 1:
+                candidate = int(parent)
+                try:
+                    parent, command = process_field(candidate, "ppid=,comm=").split(None, 1)
+                    if not agy_process(candidate, command):
+                        break
+                except (OSError, ValueError):
+                    break
+                pid = candidate
+            return pid, "agy"
+        name = harness_name(command, process_field(pid, "args=").split())
+        if name == "claude":
+            claude = pid
+            if os.environ.get("CLAUDE_CODE_SESSION_ID") and os.environ.get("CLAUDE_PID") == str(pid):
+                return pid, name
+        elif claude:
+            break
+        elif name == "codex":
+            return pid, name
+        pid = int(parent)
+    if claude:
+        return claude, "claude"
+    raise ValueError("cannot identify a Claude, Codex or agy session")
+
+
+def session_start():
+    if Path.cwd() != HOME or not (HOME / "AGENTS.md").is_file():
+        return "no verified supervisor lock outside the initialized home"
+    try:
+        acquire(*session_owner())
+    except (OSError, ValueError, OverflowError) as exc:
+        return str(exc)
+    return ""
+
+
+def seatbelt_owner(*, require_ancestor=True):
+    """Seatbelt can deny ps and signal probes but permit kernel PID/PPID reads."""
+    if sys.platform != "darwin" or os.environ.get("CODEX_SANDBOX") != "seatbelt":
+        return False
+    import ctypes
+    import struct
+
+    try:
+        owner = lock_pid()
+        if not owner or owner <= 1:
+            return False
+        record = LOCK.read_bytes()
+        field, harness, claimed = record.split()
+        if int(field) != owner or (require_ancestor and harness != b"codex"):
+            return False
+        # Darwin <sys/proc_info.h>: PROC_PIDTBSDINFO = 3, struct proc_bsdinfo.
+        # Use only the kernel's live process tree, never a caller-supplied PID or token.
+        info = struct.Struct("=12I48s6I2Q")
+        buf = ctypes.create_string_buffer(info.size)
+        query = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+        query.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+        pid = os.getppid() if require_ancestor else owner
+        for _ in range(12):
+            if pid <= 1 or query(pid, 3, 0, buf, info.size) != info.size:
+                return False
+            flags, status, _exit, actual, parent, *_, started, _usec = info.unpack(buf)
+            if actual != pid or flags & 4 or status == 5:  # PROC_FLAG_INEXIT or SZOMB
+                return False
+            if pid == owner:
+                return started <= int(claimed) and LOCK.read_bytes() == record
+            pid = parent
+    except (OSError, AttributeError, ValueError, OverflowError):
+        return False
+    return False
+
+
+def holds_lock():
+    owner = lock_pid()
+    if not owner or owner <= 1:
+        return False
+    try:
+        os.kill(owner, 0)
+        pid = os.getppid()
+        for _ in range(12):
+            if pid <= 1:
+                return False
+            if pid == owner:
+                return lock_pid() == owner
+            pid = int(process_field(pid, "ppid="))
+    except (PermissionError, ValueError):
+        return seatbelt_owner()
+    except (OSError, OverflowError):
+        return False
     return False
 
 
@@ -109,6 +295,9 @@ def projects():
 
 
 def deny(why):
+    if sys.argv[1:] == ["hook", "pretool", "--agy"]:
+        print(json.dumps({"decision": "deny", "reason": why}))
+        sys.exit(0)
     sys.stderr.write(f"fml guard: {why}\n")
     sys.exit(2)
 
@@ -143,9 +332,15 @@ def check_edit_tool(tool, inp, cwd):
              "Dispatch an Orca worker for project or contract changes; the captain can authorise one exact path with `fml allow-edit`.")
 
 
+SHELL_QUOTED = r'''"(?:\\.|[^"\\])*"|'[^']*'|\\.'''
+# Skip quoted text and escapes before matching an operator. A real target can
+# itself include quotes, e.g. >> "some directory"/notes.
+REDIRECT = re.compile(rf"""{SHELL_QUOTED}|>>?\s*((?:{SHELL_QUOTED}|[^\s;&|<>"'\\])+)""")
+
+
 def segments(cmd):
     # Keep quoted multi-line briefs intact while splitting shell operators.
-    parts = re.split(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.|&&?|\|\|?|;|\n)""", cmd)
+    parts = re.split(rf"({SHELL_QUOTED}|&&?|\|\|?|;|\n)", cmd)
     segment = ""
     for part in parts:
         if part in ("&&", "&", "||", "|", ";", "\n"):
@@ -425,20 +620,37 @@ def check_bash(cmd, cwd):
         writes = []
         if head in FS_MUTATING or (head in ("sed", "perl") and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:])):
             writes += [a for a in t[1:] if a and not a.startswith("-") and (head not in ("sed", "perl") or os.path.isabs(a) or os.path.exists(real(a, eff)))]
-        for target in re.findall(r""">>?\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)""", seg):
-            writes.extend(toks(target))
+        for match in REDIRECT.finditer(seg):
+            if match[1]:
+                writes.extend(toks(match[1]))
         for w in writes:
             p = real(w, eff)
-            if under(p, str(HOME)) and (under(p, str(DATA)) or under(p, str(STATE))) and not locked:
-                deny("home writes require the supervisor lock")
-            if protected_record(p):
-                deny("protected supervisor record")
+            if under(p, str(DATA)) or under(p, str(STATE)):
+                if not locked:
+                    deny("home writes require the supervisor lock")
+                if protected_record(p):
+                    deny("protected supervisor record")
+                continue
             if any(under(p, pr) for pr in protected):
                 deny(f"hard rule 1: {w} is inside a project clone; the supervisor never edits projects. Dispatch an Orca worker.")
-            if under(p, str(HOME)) and not (under(p, str(DATA)) or under(p, str(STATE))):
+            if under(p, str(HOME)):
                 deny(f"{w} is part of the supervisor's own contract, not its data/ or state/; change it through the repo, not the session.")
         if not writes and head in ("sed", "perl") and any(under(real(a, eff), pr) for a in t[1:] if not a.startswith("-") for pr in protected) and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:]):
             deny("hard rule 1: in-place edit of a project file.")
+
+
+def agy_pretool(payload):
+    call = payload.get("toolCall") or {}
+    tool = call.get("name") or payload.get("tool_name") or payload.get("toolName")
+    args = call.get("args") or {}
+    if tool in ("invoke_subagent", "define_subagent"):
+        deny("Dispatch an Orca worker instead of a native subagent.")
+    if not tool or tool in ("run_command", "bash", "Bash"):
+        command = (args.get("CommandLine") or args.get("command")
+                   or (payload.get("toolInput") or {}).get("command")
+                   or (payload.get("tool_input") or {}).get("command"))
+        if isinstance(command, str) and command:
+            check_bash(command, args.get("Cwd") or payload.get("cwd") or os.getcwd())
 
 
 def pretool(payload):
@@ -526,6 +738,8 @@ def pending():
 
 def records(args):
     verb, *rest = args
+    if (verb != "inbox" or rest[:1] == ["reply"]) and not holds_lock():
+        deny("this session does not hold the supervisor lock")
     if verb == "inbox":
         if rest in (["list"], ["receipts"]):
             files = pending() if rest == ["list"] else sorted(INBOX.glob("*.reply"))
@@ -611,7 +825,7 @@ def posttool(payload):
     """Every worker-start leaves a backlog line, written by code, before the model can forget."""
     inp = payload.get("tool_input") or {}
     cmd = inp.get("command", "") if isinstance(inp.get("command", ""), str) else ""
-    if "orchestration" not in cmd or "worker-start" not in cmd:
+    if "orchestration" not in cmd or "worker-start" not in cmd or not holds_lock():
         return
     resp = json.dumps(payload.get("tool_response", ""))  # real output is `dispatchId=ctx_.. taskId=..`; --json output is JSON
     ids = {k: (re.search(k + r"\W{0,6}([A-Za-z][A-Za-z0-9_]+)", resp) or [None, ""])[1] for k in ("dispatchId", "taskId", "runId")}
@@ -787,6 +1001,20 @@ def ensure(sup=None):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "holds-lock":
+        sys.exit(0 if holds_lock() else 1)
+    if cmd == "owner-alive":
+        sys.exit(0 if seatbelt_owner(require_ancestor=False) else 1)
+    if cmd == "acquire":
+        try:
+            print(acquire(int(argv[2]), argv[3], argv[4] == "1"))
+        except (OSError, ValueError, OverflowError) as exc:
+            print(f"fml: {exc}", file=sys.stderr)
+            sys.exit(75)
+        return
+    if cmd == "session-start":
+        print(session_start())
+        return
     if cmd == "backlog":
         return backlog_context()
     if cmd in ("hold", "answer", "inbox", "verify"):
@@ -804,17 +1032,31 @@ def main(argv):
         return ensure()
     if cmd == "hook" and len(argv) > 2:
         ev = argv[2]
+        agy = argv[3:] == ["--agy"]
+        if agy and ev == "sessionstart":
+            # bin/fml already claimed before producing this context.
+            context = sys.stdin.read()
+            if holds_lock():
+                ensure(lock_pid())
+            print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": context}}]} if context else {}))
+            return
         try:
             payload = json.loads(sys.stdin.read() or "{}")
         except ValueError:
             return  # malformed transport fails open, like Firstmate's hooks
         if ev == "pretool":
-            pretool(payload)
+            if agy:
+                agy_pretool(payload)
+            else:
+                pretool(payload)
         elif ev == "posttool":
             posttool(payload)
         elif ev == "userprompt":
             userprompt(payload)
         elif ev in ("sessionstart", "stop"):
+            # The two SessionStart commands may run in either order.
+            if ev == "sessionstart" and not holds_lock():
+                session_start()
             if holds_lock():
                 ensure(lock_pid())
         return
