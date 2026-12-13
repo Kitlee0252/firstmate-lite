@@ -131,14 +131,18 @@ def harness_name(command, args):
         raise ValueError("cannot identify a Claude or Codex session")
 
 
+CODEX_SWITCHES = ("--no-daemon", "--yolo", "--search", "--full-auto", "--oss",
+                  "--dangerously-bypass-approvals-and-sandbox")
+
+
 def codex_server(args):
     # Scan options and the subcommand slot, never the prompt after it.
     value = False
     for arg in args:
-        if arg == "--managed-daemon" or arg in ("app-server", "daemon"):
+        if arg in ("--managed-daemon", "app-server", "daemon"):
             return True
         if arg.startswith("-"):
-            value = "=" not in arg
+            value = "=" not in arg and arg not in CODEX_SWITCHES
         elif value:
             value = False
         else:

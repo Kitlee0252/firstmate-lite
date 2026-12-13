@@ -137,9 +137,13 @@ class SessionStart(unittest.TestCase):
                 self.assertFalse(self.lock.exists())
 
     def test_server_words_in_a_codex_prompt_still_claim(self):
-        proc = self.start("codex", "--no-daemon", "restart the app-server daemon --managed-daemon")
-        self.check_session(proc, True)
-        self.assertEqual(self.lock.read_text().split()[:2], [str(proc.pid), "codex"])
+        for prompt in ("restart the app-server daemon --managed-daemon", "restart daemon now"):
+            with self.subTest(prompt=prompt):
+                self.lock.unlink(missing_ok=True)
+                proc = self.start("codex", "--no-daemon", prompt)
+                self.check_session(proc, True)
+                self.assertEqual(self.lock.read_text().split()[:2], [str(proc.pid), "codex"])
+                self.finish(proc)
 
     def test_outside_home_and_unsupported_client_never_claim(self):
         self.check_session(self.start("claude", cwd=self.root), False)
