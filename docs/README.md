@@ -9,7 +9,7 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
 | `home/AGENTS.md`（`CLAUDE.md` = `@AGENTS.md`） | 常驻契约，约 3 KB。claude、codex、agy 都原生读取，不依赖任何 Hook。 |
 | `skills/firstmate-lite` | 按需手册：派工简报、验收落地、恢复。只在主管会话里触发。 |
 | `skills/{stow,bearings,ahoy,quiet,afk,lavish-url,update-lite}` | 七个薄命令 skill。Claude Code 用 `/stow`，Codex 用 `$stow`。描述限定只在 firstmate-lite 主管会话触发，不会劫持普通会话。 |
-| `bin/fml` | 启动脚本：选主管目录、每个目录一把会话锁、`fml context` 打印私有上下文（含 `SESSION:` 行：持锁，或 READ-ONLY——无锁的普通会话不得派发）、启动 claude/codex/agy，并随会话启动一个常驻的“停滞监听”。`bin/fml-guard.py`（`fml hook <事件>`）是钩子后端：必须发生的动作由代码强制，不靠主管自觉（见 MAPPING.md 的“Deterministic guarantees”表）。Orca 没有主管会话互斥、也没有“经过时间”事件，所以留下它。 |
+| `bin/fml` | 启动脚本：选主管目录、每个目录一把会话锁、`fml context` 打印 Tier0 私有上下文（静态偏好与项目索引在前，动态锁/模式/恢复标记在后，自有启动载荷 <= 10,000 字节）、`fml brief build\|verify`（规则块注入与校验）、`fml migrate --dry-run\|--apply\|--rollback`（显式无损迁移与回滚）、启动 claude/codex/agy，并随会话启动停滞监听。`bin/fml-guard.py`、`bin/fml_rules.py`、`bin/fml_memory.py` 承担钩子、规则闭环与分层记忆逻辑。 |
 | `install.sh` | 幂等安装：skill 只链接进主管目录（`.claude/skills` 给 Claude，`.agents/skills` 给 Codex、agy、Gemini CLI），`fml` 链接到 `~/.local/bin`，并准备主管目录。支持 `--dry-run`、`--uninstall`。`fml lock status` 对已退出会话的锁显示 `unlocked`（下次启动照常回收）。 |
 | `home/data.example/` | 私有数据模板（captain.md、backlog.md、learnings.md）。真实 `data/` 在主管目录里，被 gitignore，不进仓库。 |
 | `docs/MAPPING.md` | Firstmate 每个能力（AGENTS.md 各节、30 个 skill、bin 脚本族）对应保留、交给 Orca 还是舍弃，附一句理由。 |
@@ -59,8 +59,11 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
 - `/lavish-url` 同样没有后台接收，批注要在主管会话里交回。
 - 卸载原地安装时，在仓库根目录运行 `./install.sh --home "$PWD" --uninstall`，保留私有数据。
 - 信任目录：Claude 只有在目录被信任后才会应用项目白名单（`settings.json` 的 `permissions.allow`）。第一次交互式运行 `fml` 时，Claude 会询问是否信任该文件夹，选信任一次即可；在此之前，无头运行（`fml -- -p ...`）会忽略白名单（日志里会出现 “Ignoring ... permissions.allow entries”）。`install.sh` 不会去写 `~/.claude.json`，请先交互式启动一次 `fml` 完成信任。
-- 项目克隆的只读权限：`fml` 启动 Claude 前，会把 `data/captain.md` 里 `## Projects` 表每行第一列的绝对路径，以及 `## Read access` 下形如 `- /绝对路径` 的行，写进 `<home>/.claude/settings.local.json` 的 `permissions.additionalDirectories`（只写已存在的目录）。这样主管能只读地打开这些克隆来核对 worker 的证据；编辑仍需批准，硬规则 1 依然禁止主管自己改项目，白名单也不会放行 `data/**`、`state/**` 之外的 Edit。该文件由 `fml` 生成并记录哈希；你手写的 `settings.local.json` 不会被覆盖（只警告）。
-- `data/captain.md` 的过长保护：`fml context` 最多输出前 14000 字节；超出时一定会补印 `## Projects` 表，避免主管看不到项目绝对路径。
+- 项目克隆的只读权限：`fml` 启动 Claude 前，会按单一权威源读取项目表（已迁移时只读 `data/projects.md`，未迁移时读 `data/captain.md`）里的绝对路径与 `## Read access` 行，写进 `<home>/.claude/settings.local.json` 的 `permissions.additionalDirectories`（只写已存在的目录）。这样主管能只读地打开这些克隆来核对 worker 的证据；编辑仍需批准，硬规则 1 依然禁止主管自己改项目，白名单也不会放行 `data/**`、`state/**` 之外的 Edit。该文件由 `fml` 生成并记录哈希；你手写的 `settings.local.json` 不会被覆盖（只警告）。
+- 三层记忆与 10KB 启动预算：`fml context` 只输出 Tier0（稳定偏好与项目索引在前，动态 `SESSION:`/`supervision=`/`Tier2 recovery:`/`MODE` 在后），采用 UTF-8 字符安全截断，不再把完整待办或 `data/learnings.md` 倾倒进启动上下文，也不截断任何强制规则。`data/backlog.md` 损坏或不可读时输出 `recovery_required=unknown`，绝不误报“无在途任务”。
+- 规则闭环：`fml brief build` / `fml brief verify` 与 PreToolUse 钩子在 `worker-start`、`task-create`（含 DAG `--deps`）、`dispatch`（含 `--inject`）、scout 升级、续派与改范围路径上逐字节校验全局规则（`data/rules.md`）和项目规则（`data/projects/<slug>/rules.md`）；只有显式声明 `rules=none` 才允许空规则，缺文件或符号链接越界一律 fail-closed。
+- 显式迁移与回滚：已有 `data/captain.md` 可继续兼容运行；准备好拆分时在终端运行 `fml migrate --dry-run` 预览拆分计划、哈希与冲突，确认无其他活动主管后运行 `fml migrate --apply`（先写入权限为 `0700`/`0600` 的 `state/backups/migrate-...` 备份，再 staging 校验并原子切换，绝不删除原 `data/captain.md`）；需要回退时运行 `fml migrate --rollback [--backup DIR]`（若迁移后手改过文件会拒绝覆盖，需人工核对或显式 `--force`）。主管会话内钩子会拒绝 `fml migrate --apply` 与 `--rollback`。
+- Orca 指南按需加载：会话开始按当前 Orca 版本读取一次精简指南，细节用 `--reference` 按需获取；仅在 Orca 升级、可执行路径变化、上下文压缩或重启后重新加载。
 
 ## 离线留言和待办
 
@@ -68,5 +71,5 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
 - 主管用 `fml inbox list` 和 `fml inbox reply ID "答复"` 处理留言。
 - `fml hold ID "问题" --until YYYY-MM-DD` 延期至本地日期，省略日期即立即显示。
 - `fml answer ID "原话"` 结束问题，仍有工作时加 `--release` 转回进行中。
-- 启动时待决定和进行中各显示最多 4800 字节的记录，超长请打开原文件。
+- 启动时 `fml context` 仅给出 Tier2 恢复摘要（在途/待决定/离线留言计数与 `recovery_required` 标志）；存在在途、待决定、离席或未知状态时请打开 `data/backlog.md` 或 `state/afk.md` 全文核对。
 - 详见[派工](../skills/firstmate-lite/references/dispatch.md)、[落地校验](../skills/firstmate-lite/references/landing.md)和[能力边界](PARITY.md)。

@@ -83,17 +83,22 @@ class Parity(GuardBase):
         self.lock(os.getpid())
         self.fml("hold", "key", "choose", "--until", "2030-02-31", ok=False)
         self.fml("hold", "key", "choose", "--until", "2999-01-01")
-        self.assertNotIn("choose", self.fml("context"))
+        ctx_deferred = self.fml("context")
+        self.assertIn("held_deferred=1", ctx_deferred)
+        self.assertNotIn("held_due: key", ctx_deferred)
         self.fml("hold", "key", "choose", "--until", "2001-01-01")
-        self.assertEqual(self.fml("context").count("[key]"), 1)
+        self.assertIn("held_due: key", self.fml("context"))
         self.fml("answer", "other", "yes", ok=False)
         self.fml("answer", "key", "reconcile", ok=False)
         self.fml("answer", "key", "A only", "--release")
-        self.assertIn("A only", self.fml("context").split("## Open work")[1])
+        self.assertIn("open: key", self.fml("context"))
+        self.assertIn("A only", (self.home / "data/backlog.md").read_text().split("## Open work")[1])
         self.fml("answer", "key", "again", ok=False)
         self.fml("hold", "key", "finish?")
         self.fml("answer", "key", "yes")
-        self.assertNotIn("[key]", self.fml("context"))
+        ctx_done = self.fml("context")
+        self.assertNotIn("held_due: key", ctx_done)
+        self.assertNotIn("open: key", ctx_done)
         self.assertIn("A only", (self.home / "data/backlog.md").read_text())
 
     def test_parallel_receipts_and_retry(self):
@@ -104,7 +109,8 @@ class Parity(GuardBase):
         with ThreadPoolExecutor(6) as pool:
             for p in pool.map(record, [10, 1, 1, 2, 3, 4, 5, 6]):
                 self.allowed(p)
-        self.assertEqual(self.fml("context").count("auto-recorded"), 7)
+        self.assertEqual((self.home / "data/backlog.md").read_text().count("auto-recorded"), 7)
+        self.assertIn("open=7", self.fml("context"))
 
     def test_lockless_steering_and_protected_records(self):
         for cmd in ("orca agent send agent hi", "orca agent launch --agent claude",
@@ -143,9 +149,12 @@ class Parity(GuardBase):
         (self.home / "data/backlog.md").write_text("## Open work\n" + "- [x] much work\n" * 2500 +
                                                    "## Held for captain\n- [d] critical\n")
         text = self.fml("context")
-        self.assertLess(len(text.encode()), 12000)
-        self.assertIn("critical", text)
-        self.assertIn("truncated", text)
+        self.assertLess(len(text.encode()), 3600)
+        self.assertIn("held_due: d", text)
+        self.assertIn("open=2500", text)
+        self.assertIn("+2494 more", text)
+        self.assertIn("recovery_required=yes", text)
+        self.assertIn("critical", (self.home / "data/backlog.md").read_text())
 
     def test_route_and_brief_requirements(self):
         with (self.home / "data/captain.md").open("a") as f:

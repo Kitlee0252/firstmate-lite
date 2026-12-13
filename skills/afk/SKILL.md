@@ -14,4 +14,4 @@ Unless managed, suspend unattended work and follow the manual handoff in firstma
 
 **Return** (the captain speaks, says they are back, or `/afk off`): delete `state/afk.md` (deleting it ends away authority), then give a `/bearings`-style brief: decisions waiting, what finished, what is in progress, what stopped and why.
 
-A restart reads `state/afk.md` through `fml context`: resume only when managed, without renegotiating.
+A restart sees the afk flag in `fml context` and reads full `state/afk.md` before acting: resume only when managed, without renegotiating.

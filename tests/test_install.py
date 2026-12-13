@@ -45,7 +45,7 @@ class Install(unittest.TestCase):
         call(*install)
         self.assertEqual(git("status", "--porcelain", "-uall"), "")
         self.assertEqual(call(launcher, "home").strip(), str(repo))
-        self.assertIn("## Held for captain", call(launcher, "context"))
+        self.assertIn("Tier2 recovery:", call(launcher, "context"))
         self.assertIn(f"cd {repo} && exec codex", call(launcher, "codex", "--dry-run"))
         self.assertEqual(run([launcher, "home"], env=clean_env(HOME=self.h, FML_HOME=self.fmhome),
                              check=True).stdout.strip(), str(self.fmhome))
@@ -361,7 +361,7 @@ class Install(unittest.TestCase):
         out = run([self.h / ".local/bin/fml", "context"], env=env)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("FML CONTEXT", out.stdout)
-        self.assertIn("## Held for captain", out.stdout)
+        self.assertIn("Tier2 recovery:", out.stdout)
         self.assertIn("exec claude", run([self.h / ".local/bin/fml", "--dry-run"], env=env).stdout)
 
 
