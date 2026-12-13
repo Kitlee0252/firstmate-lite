@@ -49,6 +49,13 @@ GH_MUTATING = re.compile(r"\bpr\s+(merge|create|close|edit|ready|review|reopen)\
 FS_MUTATING = {"rm", "mv", "cp", "mkdir", "rmdir", "touch", "chmod", "chown", "ln", "install", "tee", "truncate", "dd", "patch", "rsync"}
 LANDING = re.compile(r"git\s+merge|gh(?:-axi)?\s+pr\s+merge|--ff-only|\b(land|merge|fast-forward)\b(?![- ](?:base|authority|posture))|合并|并入", re.I)
 NEGATED = re.compile(r"\b(no|not|never|don'?t|do not|without|nothing|禁止|不要|unless|until|must not|may not)\b", re.I)
+APPROVAL_VERB = re.compile(r"合并|并入|(?<![A-Za-z0-9_])(?:merge|land)(?![A-Za-z0-9_])", re.I)
+APPROVAL_NEG = re.compile(
+    r"不要|先别|暂不|不能|不可|不准|不得|禁止|切勿|勿|别(?!的)"
+    r"|(?<![A-Za-z0-9_-])(?:no|not|never|don'?t|do\s+not|cannot|can'?t|must\s+not|may\s+not)(?![A-Za-z0-9_-])",
+    re.I,
+)
+CLAUSE_BREAK = re.compile(r"[,，。;；!！?？\n]")
 TMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 
 
@@ -469,6 +476,29 @@ def verify(args):
         deny("PR head, base, branch or state mismatch")
 
 
+def names_landing_target(msg, branch, pr_url):
+    if pr_url:
+        if re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(pr_url)}(?![0-9A-Za-z_])", msg):
+            return True
+        pr = re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/([1-9]\d*)", pr_url)
+        if pr and re.search(rf"(?<![A-Za-z0-9_#])(?:pr\s*#?|#){pr[1]}(?![0-9A-Za-z_])", msg, re.I):
+            return True
+    if re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(branch)}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_/-])", msg):
+        return True
+    return False
+
+
+def has_unnegated_approval_verb(msg):
+    verbs = list(APPROVAL_VERB.finditer(msg))
+    if not verbs:
+        return False
+    for match in verbs:
+        clause = CLAUSE_BREAK.split(msg[:match.start()])[-1]
+        if APPROVAL_NEG.search(clause) or clause.rstrip().endswith("不"):
+            return False
+    return True
+
+
 def landing_gate(text):
     if not any(LANDING.search(line) and not NEGATED.search(line) for line in text.splitlines()):
         return
@@ -479,15 +509,14 @@ def landing_gate(text):
     if (STATE / "afk.md").exists():
         deny("hard rule 2: no landing while away")
     if not any(y and p == real(project) for p, y in projects()):
-        name = re.escape(url[0] if url else branch)
+        pr_url = url[0] if url else ""
         for line in reversed(read(STATE / "captain-log.md").splitlines()):
             m = re.fullmatch(r"- (\d+) \S+ (.*)", line)
-            if not m or not re.search(rf"(?<![\w./-]){name}(?![\w./-])", m[2]):
+            if not m or not names_landing_target(m[2], branch, pr_url):
                 continue
-            if (0 <= time.time() - int(m[1]) < 86400 and
-                    re.fullmatch(rf"(?:ok |please |请)?(?:land|merge|合并|并入)\s*{name}[.!。！]?", m[2], re.I)):
+            if 0 <= time.time() - int(m[1]) < 86400 and has_unnegated_approval_verb(m[2]):
                 break
-            deny("hard rule 2: ask for fresh explicit approval naming the branch or URL")
+            deny("hard rule 2: ask for fresh explicit approval naming the branch, PR number or URL")
         else:
             deny("hard rule 2: no matching approval")
     try:

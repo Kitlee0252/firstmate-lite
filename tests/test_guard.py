@@ -255,6 +255,93 @@ class Landing(GuardBase):
         (self.home / "data" / "captain.md").write_text(f"## Projects\n{self.proj} | local-only | on | scratch\n")
         self.denied(self.start(brief), "hard rule 2")  # even approval needs a verified head
 
+    def setup_pr_landing(self, branch="fm/autolock-k1", number=2, repo="demo/repo", yolo="off"):
+        subprocess.run(["git", "-C", str(self.proj), "init", "-q"], env=self.env, check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.proj), "remote", "add", "origin", f"https://github.com/{repo}.git"],
+                       env=self.env, check=True, capture_output=True)
+        gh = self.t / "gh-axi"
+        gh.write_text('#!/bin/sh\nif [ "$1" = api ]; then echo "$PR"; else exit "$CHECKS"; fi\n')
+        gh.chmod(0o755)
+        sha = "425cfdfc9fc91ec45d76895043d5f0c2ab9847fc"
+        url = f"https://github.com/{repo}/pull/{number}"
+        (self.home / "data" / "captain.md").write_text(f"## Projects\n{self.proj} | direct-PR | {yolo} | test\n")
+        self.env.update(PATH=f"{self.t}:{self.env['PATH']}", PR=f"{sha} main {branch} open", CHECKS="0")
+        return f"orca orchestration send --to dispatch:ctx_1 --body 'Land {self.proj} main {branch} {sha} {url}'"
+
+    def clear_log(self):
+        (self.home / "state" / "captain-log.md").unlink(missing_ok=True)
+
+    def test_lenient_pr_approval_accepts_real_phrasings_and_target_variants(self):
+        cmd = self.setup_pr_landing()
+        phrasings = [
+            "合并 PR2 ， 顺便对齐原版规则",
+            "合并 https://github.com/demo/repo/pull/2 ---继续推进下一个任务",
+            "please merge PR 2 once ready",
+            "ok land PR #2 and report back",
+            "并入 #2，不要删分支",
+            "looks good, merge fm/autolock-k1.",
+            "合并PR2吧",
+            "PR2 没问题，合并吧",
+            "no-mistakes 跑完了直接合并 PR2",
+        ]
+        for msg in phrasings:
+            with self.subTest(msg=msg):
+                self.clear_log()
+                self.allowed(self.hook("userprompt", {"prompt": msg}))
+                self.allowed(self.bash(cmd))
+
+    def test_lenient_pr_approval_refuses_missing_wrong_pr_negated_stale_and_afk(self):
+        cmd = self.setup_pr_landing()
+        # No line at all
+        self.denied(self.bash(cmd), "no matching approval")
+
+        # Different PR number or substring number
+        for msg in (
+            "合并 PR3",
+            "merge PR20",
+            "land #12",
+            "合并 https://github.com/demo/repo/pull/20",
+            "merge fm/autolock-k1-extra",
+        ):
+            with self.subTest(wrong_target=msg):
+                self.clear_log()
+                self.allowed(self.hook("userprompt", {"prompt": msg}))
+                self.denied(self.bash(cmd), "no matching approval")
+
+        # Negated verbs (both alone and revoking an earlier approval)
+        for msg in (
+            "不要合并 PR2",
+            "先别合并 PR2",
+            "don't merge PR2",
+            "do not merge https://github.com/demo/repo/pull/2",
+            "PR2 先别合并，等我看完",
+            "不要合并 PR2，等 CI 绿了再合并",
+        ):
+            with self.subTest(negated=msg):
+                self.clear_log()
+                self.say("合并 PR2")
+                self.allowed(self.bash(cmd))
+                self.allowed(self.hook("userprompt", {"prompt": msg}))
+                self.denied(self.bash(cmd), "hard rule 2")
+
+        # Older than 24h
+        self.clear_log()
+        self.say("合并 PR2", age=90000)
+        self.denied(self.bash(cmd), "hard rule 2")
+
+        # Away mode still refuses even with fresh approval or yolo waiver
+        self.clear_log()
+        self.say("合并 PR2")
+        (self.home / "state" / "afk.md").write_text("away\n")
+        self.denied(self.bash(cmd), "no landing while away")
+        (self.home / "data" / "captain.md").write_text(f"## Projects\n{self.proj} | direct-PR | on | test\n")
+        self.denied(self.bash(cmd), "no landing while away")
+
+        # Yolo waiver still works when not away and log is empty
+        (self.home / "state" / "afk.md").unlink()
+        self.clear_log()
+        self.allowed(self.bash(cmd))
+
 
 class Records(GuardBase):
     def test_captain_prompts_are_logged_but_wakes_are_not(self):
