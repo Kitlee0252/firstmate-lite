@@ -51,8 +51,8 @@ LANDING = re.compile(r"git\s+merge|gh(?:-axi)?\s+pr\s+merge|--ff-only|\b(land|me
 NEGATED = re.compile(r"\b(no|not|never|don'?t|do not|without|nothing|禁止|不要|unless|until|must not|may not)\b", re.I)
 APPROVAL_VERB = re.compile(r"合并|并入|(?<![A-Za-z0-9_])(?:merge|land)(?![A-Za-z0-9_])", re.I)
 APPROVAL_NEG = re.compile(
-    r"不要|先别|暂不|不能|不可|不准|不得|禁止|切勿|勿|别(?!的)"
-    r"|(?<![A-Za-z0-9_-])(?:no|not|never|don'?t|do\s+not|cannot|can'?t|must\s+not|may\s+not)(?![A-Za-z0-9_-])",
+    r"不|无需|没必要|甭|禁止|切勿|勿|别(?!的)"
+    r"|(?<![A-Za-z0-9_-])(?:no|not|never|don[’']?t|do\s+not|cannot|can[’']?t|must\s+not|may\s+not)(?![A-Za-z0-9_-])",
     re.I,
 )
 CLAUSE_BREAK = re.compile(r"[,，。;；!！?？\n]")
@@ -494,7 +494,7 @@ def has_unnegated_approval_verb(msg):
         return False
     for match in verbs:
         clause = CLAUSE_BREAK.split(msg[:match.start()])[-1]
-        if APPROVAL_NEG.search(clause) or clause.rstrip().endswith("不"):
+        if APPROVAL_NEG.search(clause):
             return False
     return True
 
