@@ -7,19 +7,19 @@ Approx tokens = ASCII bytes / 4 + CJK characters x 1.3 (estimator, not a tokeniz
 | Contract | Bytes | ~Tokens |
 | --- | ---: | ---: |
 | Old prototype core (SKILL.md + AGENTS.md + CLAUDE.md) | 2,067 B | ~805 |
-| **firstmate-lite core** (`home/AGENTS.md` 3,495 B + `home/CLAUDE.md`) | 3,506 B | ~877 |
+| **firstmate-lite core** (`home/AGENTS.md` 3,496 B + `home/CLAUDE.md`) | 3,507 B | ~877 |
 | Firstmate `AGENTS.md` (baseline checkout) | 52,420 B | ~13,105 |
 | Old prototype skill description (1 skill, always visible) | 140 B | ~55 |
 | firstmate-lite skill descriptions (8 skills; always visible in the skill index) | 2,952 B | ~738 |
 
-New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,439 bytes larger than the prototype's core on purpose: the prototype kept its hard rules in reference files and injected them by hook; the lite core carries them inline so any harness enforces them without a hook.
+New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,440 bytes larger than the prototype's core on purpose: the prototype kept its hard rules in reference files and injected them by hook; the lite core carries them inline so any harness enforces them without a hook.
 
 ## On-demand load
 
 | Step | Bytes | ~Tokens |
 | --- | ---: | ---: |
 | Old prototype, first dispatch (core + global + dispatch + policies + delivery refs) | 15,033 B | ~5,941 |
-| **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 11,554 B | ~2,890 |
+| **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 11,555 B | ~2,890 |
 | firstmate-lite playbook, all four files | 14,447 B | ~3,614 |
 | `/stow` (loaded only when invoked) | 2,405 B | ~602 |
 | `/bearings` (loaded only when invoked) | 1,857 B | ~465 |
