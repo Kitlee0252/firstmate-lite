@@ -134,6 +134,9 @@ class Pretool(GuardBase):
         self.denied(self.bash(f"echo hi # <<'EOF'\necho x > {self.proj}/a.py\nEOF"), "project clone")
         self.denied(self.bash(f"python3 - <<'EOF'\necho x > {self.proj}/a.py"), "project clone")
         self.denied(self.bash(f"echo ${{x#<<'EOF' }}\necho x > {self.proj}/a.py\nEOF"), "project clone")
+        # A backslash-newline continues the heredoc header line, so the body starts only after it
+        self.denied(self.bash(f"cat <<'EOF' \\\n> {self.proj}/a.py\nhello\nEOF"), "project clone")
+        self.denied(self.bash(f"cat <<'EOF' |\\\ncat > {self.proj}/a.py\nhello\nEOF"), "project clone")
 
     def test_quoted_heredoc_body_run_by_a_shell_is_still_checked(self):
         self.lock(os.getpid())
