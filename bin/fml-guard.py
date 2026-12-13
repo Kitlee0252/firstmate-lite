@@ -349,7 +349,18 @@ HEREDOC_TOKEN = re.compile(
 )
 
 
-SHELL_RUNNERS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ssh", "eval", "source", "."}
+SHELL_RUNNERS = {"bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ssh", "eval", "source", "."}
+
+
+def runs_shell(seg):
+    t = toks(re.sub(r"[<>()`]", " ", seg))
+    for i, w in enumerate(t):
+        if os.path.basename(w) in SHELL_RUNNERS:
+            return True
+        if w.startswith("$") and all(re.match(r"[A-Za-z_]\w*=|-", p) or os.path.basename(p) in ("sudo", "env", "exec", "command", "nohup", "xargs")
+                                     for p in t[:i]):
+            return True
+    return False
 
 
 def mask_quoted_heredocs(cmd):
@@ -695,7 +706,7 @@ def check_bash(cmd, cwd):
     protected = [p for p, _ in projects()]
     segs = list(segments(cmd))
     data = segs
-    if not any(os.path.basename(w) in SHELL_RUNNERS for seg in segs for w in toks(seg)):
+    if not any(runs_shell(seg) for seg in segs):
         data = list(segments(mask_quoted_heredocs(cmd)))
     for seg, data_seg in zip(segs, data):
         t = toks(seg)

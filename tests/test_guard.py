@@ -137,7 +137,8 @@ class Pretool(GuardBase):
 
     def test_quoted_heredoc_body_run_by_a_shell_is_still_checked(self):
         self.lock(os.getpid())
-        for runner in ("bash", "/bin/sh", "ssh host", "sudo zsh", "env dash -s", "cat <<'EOF' | bash -s"):
+        for runner in ("bash", "/bin/sh", "ssh host", "sudo zsh", "env dash -s", "cat <<'EOF' | bash -s",
+                       "bash<<'EOF'", "x=$(bash<<'EOF'", "tcsh", "$SHELL", "sudo $SHELL"):
             opener = "" if "<<" in runner else " <<'EOF'"
             with self.subTest(runner=runner):
                 self.denied(self.bash(f"{runner}{opener}\ngit push origin main\nEOF"), "hard rule")
