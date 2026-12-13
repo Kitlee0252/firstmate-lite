@@ -1,0 +1,224 @@
+#!/bin/sh
+# fml - firstmate-lite supervisor, private context and home lock.
+#   fml [claude|codex|agy|gemini] [--force] [--dry-run] [-- harness args...]
+#   fml context [--hook]       print captain prefs, held decisions, open work, mode
+#   fml lock status|release    inspect or clear the per-home session lock
+#   fml inbox note TEXT | list | reply ID TEXT | receipts
+#   fml hold ID TEXT [--until YYYY-MM-DD] | answer ID TEXT [--release]
+#   fml verify ready|landed PROJECT BASE BRANCH SHA [PR_URL]
+#   fml home                   print the supervisor home path
+#   fml hook <event>           harness hook entry (pretool|posttool|userprompt|sessionstart|stop)
+#   fml allow-edit <abs path>  captain only: let the supervisor edit one path (hard rule 1 exception)
+#   (the launcher also starts one stall watcher per session; see bin/fml-guard.py)
+#
+# Env: FML_HOME (default initialized checkout, then ~/home/projects/firstmate-lite), FML_HARNESS (default claude),
+#      FML_CLIENT_CMD (override the harness command; used by tests),
+#      FML_COMPACT_TOKENS (auto-compaction size for the claude and codex primary, default 200000).
+set -u
+
+me=$0; while [ -L "$me" ]; do l=$(readlink "$me"); case $l in /*) me=$l ;; *) me=$(dirname "$me")/$l ;; esac; done
+REPO=$(cd "$(dirname "$me")/.." && pwd -P) || exit 1
+if [ -n "${FML_HOME:-}" ]; then
+  HOME_DIR=$FML_HOME
+elif [ -f "$REPO/.fml-managed" ] && [ -f "$REPO/AGENTS.md" ]; then
+  HOME_DIR=$REPO
+else
+  HOME_DIR=$HOME/home/projects/firstmate-lite
+fi
+STATE="$HOME_DIR/state"
+DATA="$HOME_DIR/data"
+LOCK="$STATE/session.lock"
+
+die() { printf 'fml: %s\n' "$*" >&2; exit "${CODE:-1}"; }
+
+lock_pid() { [ -f "$LOCK" ] && awk '{print $1; exit}' "$LOCK"; }
+pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+
+lock_acquire() { # $1 harness, $2 force(0|1)
+  mkdir -p "$STATE" || die "cannot create $STATE"
+  [ "$2" = 1 ] && rm -f "$LOCK"
+  tries=0
+  while [ $tries -lt 2 ]; do
+    stamp="$$ $1 $(date +%s)"
+    if ( set -C; printf '%s\n' "$stamp" > "$LOCK" ) 2>/dev/null; then
+      return 0
+    fi
+    held=$(lock_pid)
+    if [ "$held" = "$$" ]; then return 0; fi
+    if pid_alive "$held"; then
+      CODE=75 die "supervisor session already active in $HOME_DIR (pid $held, $(awk '{print $2}' "$LOCK")). Stay read-only there or use --force."
+    fi
+    rm -f "$LOCK" # stale lock from a session that exited without cleanup
+    tries=$((tries + 1))
+  done
+  CODE=75 die "could not acquire $LOCK"
+}
+
+cmd_lock() {
+  case "${1:-status}" in
+    status)
+      if [ ! -f "$LOCK" ]; then echo "unlocked"; exit 0; fi
+      p=$(lock_pid)
+      if pid_alive "$p"; then echo "locked: $(cat "$LOCK")"; else echo "unlocked (released: pid ${p:-?} is gone)"; fi ;;
+    release) rm -f "$LOCK"; echo "released" ;;
+    *) die "usage: fml lock status|release" ;;
+  esac
+}
+
+hash_of() { { shasum -a 256 "$1" 2>/dev/null || sha256sum "$1"; } | awk '{print $1}'; }
+
+# Keep the home's real AGENTS.md (harnesses refuse imports outside the working dir) in step
+# with the repo copy. Only a file still matching its recorded installer hash is overwritten.
+refresh_contract() {
+  src="$REPO/home/AGENTS.md"; dst="$HOME_DIR/AGENTS.md"; man="$HOME_DIR/.fml-managed"
+  [ -f "$src" ] || return 0
+  if [ -L "$dst" ]; then echo "fml: warning: $dst is a symlink outside the home; some harnesses will not load it. Run install.sh." >&2; return 0; fi
+  want=$(hash_of "$src"); cur=$(hash_of "$dst"); rec=$(awk '$1=="AGENTS.md"{print $2}' "$man" 2>/dev/null)
+  [ "$cur" = "$want" ] && return 0
+  if [ "$cur" = "$rec" ] && cp "$src" "$dst"; then
+    { [ -f "$man" ] && awk '$1!="AGENTS.md"' "$man"; echo "AGENTS.md $want"; } > "$man.new" && mv "$man.new" "$man"
+    echo "fml: refreshed $dst from $src" >&2
+  else
+    echo "fml: warning: $dst differs from $src and was edited by hand; left as is (delete it and run install.sh to refresh)" >&2
+  fi
+}
+
+# Project paths and explicit read grants become Claude additionalDirectories.
+read_dirs() {
+  REPO_SKILLS="$REPO/skills"
+  [ -d "$REPO_SKILLS" ] && printf '%s\n' "$REPO_SKILLS" # skills are links into the repo; references must be readable
+  [ -f "$DATA/captain.md" ] || return 0
+  awk '/^## /{s=$0; next}
+       s=="## Projects" && /^\// {sub(/[ \t]*\|.*/,""); print}
+       s=="## Read access" && /^[-*][ \t]+\// {sub(/^[-*][ \t]+/,""); sub(/[ \t]+$/,""); print}' "$DATA/captain.md" |
+    while IFS= read -r d; do
+      case $d in *\"*|*\\*) continue ;; esac
+      [ -d "$d" ] && printf '%s\n' "$d"
+    done | sort -u
+}
+
+sync_read_access() {
+  f="$HOME_DIR/.claude/settings.local.json"; man="$HOME_DIR/.fml-managed"; dirs=$(read_dirs)
+  rec=$(awk '$1=="settings.local.json"{print $2}' "$man" 2>/dev/null)
+  if [ -e "$f" ] && [ "$(hash_of "$f")" != "$rec" ]; then
+    echo "fml: warning: $f was not written by fml; read access to project clones not managed (delete it to let fml manage it)" >&2; return 0
+  fi
+  if [ -z "$dirs" ]; then
+    [ -e "$f" ] && rm -f "$f" && { [ -f "$man" ] && awk '$1!="settings.local.json"' "$man" > "$man.new" && mv "$man.new" "$man"; }
+    return 0
+  fi
+  body=$(printf '%s\n' "$dirs" | awk 'BEGIN{printf "{\n  \"permissions\": {\n    \"additionalDirectories\": ["}
+    {printf "%s\n      \"%s\"", (NR>1?",":""), $0} END{printf "\n    ]\n  }\n}\n"}')
+  mkdir -p "$HOME_DIR/.claude" || return 0
+  printf '%s' "$body" > "$f.new"
+  if [ ! -e "$f" ] || ! cmp -s "$f" "$f.new"; then mv "$f.new" "$f"; else rm -f "$f.new"; fi
+  { [ -f "$man" ] && awk '$1!="settings.local.json"' "$man"; echo "settings.local.json $(hash_of "$f")"; } > "$man.new" && mv "$man.new" "$man"
+}
+
+section() { # print a "## heading" block of a file, without its trailing blank lines
+  awk -v h="$2" '/^## /{p=($0==h)} p' "$1" 2>/dev/null
+}
+
+# Is the lock holder this process or one of its ancestors? (hook/Bash-tool children of the session)
+holds_lock() {
+  # Seatbelt denies ps and kill -0. Context hint only; the guard still verifies ancestry.
+  if [ "${CODEX_SANDBOX:-}" = seatbelt ] && [ -n "${FML_CODEX_LOCK:-}" ]; then
+    [ -f "$LOCK" ] && [ "$(cat "$LOCK")" = "$FML_CODEX_LOCK" ]
+    return
+  fi
+  p=$(lock_pid); pid_alive "$p" || return 1
+  a=$$; n=0
+  while [ -n "$a" ] && [ "$a" -gt 1 ] && [ "$n" -lt 12 ]; do
+    [ "$a" = "$p" ] && return 0
+    a=$(ps -o ppid= -p "$a" 2>/dev/null | tr -d ' '); n=$((n + 1))
+  done
+  return 1
+}
+
+session_line() {
+  if holds_lock; then echo "--- SESSION: holds the supervisor lock (pid $(lock_pid))"; return; fi
+  if pid_alive "$(lock_pid)"; then who="another supervisor (pid $(lock_pid)) holds the lock for this home"
+  else who="no supervisor lock exists; this session was not started by fml"; fi
+  echo "--- SESSION: READ-ONLY ($who). No dispatch, steering, landing or cleanup here: answer from records only and tell the captain to use the lock-holding session or restart with fml."
+}
+
+cmd_context() {
+  echo "=== FML CONTEXT (home: $HOME_DIR) ==="
+  session_line
+  if [ -f "$DATA/captain.md" ]; then echo "--- data/captain.md"; head -c 14000 "$DATA/captain.md"
+    if [ "$(wc -c < "$DATA/captain.md")" -gt 14000 ]; then # never lose the project table to truncation
+      echo; echo "[captain.md truncated at 14000 bytes; open the file for the rest. Projects table:]"; section "$DATA/captain.md" "## Projects"
+    fi
+  else echo "--- data/captain.md ABSENT: built-in defaults (call the user captain); example in the repo's home/data.example/"; fi
+  if [ -f "$DATA/backlog.md" ]; then
+    echo "--- data/backlog.md (held decisions and open work)"
+
+  else echo "--- data/backlog.md ABSENT: no recorded work"; fi
+  guard backlog || die "cannot read backlog"
+  if [ -f "$DATA/learnings.md" ]; then echo "--- data/learnings.md"; head -c 3000 "$DATA/learnings.md"
+  else echo "--- data/learnings.md ABSENT: none captured"; fi
+  if [ -f "$STATE/quiet" ]; then echo "--- MODE quiet (state/quiet)"; cat "$STATE/quiet"; fi
+  if [ -f "$STATE/afk.md" ]; then echo "--- MODE afk (state/afk.md)"; cat "$STATE/afk.md"; fi
+  echo "=== END FML CONTEXT ==="
+}
+
+# One per-session watcher, also restarted by trusted SessionStart and Stop hooks.
+guard() {
+  g="$REPO/bin/fml-guard.py"
+  command -v python3 >/dev/null 2>&1 && [ -f "$g" ] || return 127 # hooks fail open without python3
+  FML_HOME="$HOME_DIR" python3 -I "$g" "$@"
+}
+
+launch() {
+  harness="${FML_HARNESS:-claude}"; force=0; dry=0
+  if [ $# -gt 0 ]; then case "$1" in
+    claude|codex|agy|gemini) harness=$1; shift ;;
+  esac; fi
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force) force=1 ;;
+      --dry-run) dry=1 ;;
+      --) shift; break ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ -f "$HOME_DIR/AGENTS.md" ] || die "$HOME_DIR/AGENTS.md missing; run install.sh first"
+  cmd="${FML_CLIENT_CMD:-$harness}"
+  if [ "$harness" = codex ]; then # shared daemon hooks are not descendants of the lock holder
+    local_server=0
+    for arg do [ "$arg" = --no-daemon ] && local_server=1; done
+    [ "$local_server" = 1 ] || set -- --no-daemon "$@"
+    # Native auto-compaction at ~200k tokens, scoped to this launch (never ~/.codex). An explicit
+    # model_auto_compact_token_limit in the harness args wins.
+    case " $* " in *model_auto_compact_token_limit*) ;; *) set -- -c "model_auto_compact_token_limit=${FML_COMPACT_TOKENS:-200000}" "$@" ;; esac
+  fi
+  # Claude gets the same limit from the managed settings.json env; the export covers a hand-edited copy.
+  [ "$harness" = claude ] && export CLAUDE_CODE_AUTO_COMPACT_WINDOW="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-${FML_COMPACT_TOKENS:-200000}}"
+  if [ "$dry" = 1 ]; then echo "cd $HOME_DIR && exec $cmd $*"; exit 0; fi
+  command -v "$cmd" >/dev/null 2>&1 || CODE=127 die "harness command not found: $cmd"
+  refresh_contract
+  [ "$harness" = claude ] && sync_read_access
+  lock_acquire "$harness" "$force"
+  [ "$harness" = codex ] && export FML_CODEX_LOCK="$stamp"
+  cd "$HOME_DIR" || die "cannot enter $HOME_DIR"
+  FML_SUP_PID=$$ guard ensure >/dev/null 2>&1 || true # stall watcher: needs no help from the model
+  exec "$cmd" "$@" # exec keeps this PID, so the lock names the live session
+}
+
+case "${1:-}" in
+  context) shift; cmd_context ;;
+  lock) shift; cmd_lock "$@" ;;
+  home) echo "$HOME_DIR" ;;
+  hold|answer|inbox)
+    case "$1:${2:-}" in
+      inbox:list|inbox:receipts|inbox:note) ;;
+      *) holds_lock || die "this session does not hold the supervisor lock" ;;
+    esac
+    guard "$@" ;;
+  verify|hook|ensure|watch) guard "$@" ;;
+  allow-edit) shift; case "$#:${1:-}" in 1:/*) ;; *) die "usage: fml allow-edit <absolute path>" ;; esac
+    mkdir -p "$HOME_DIR" && echo "$1" >> "$HOME_DIR/.fml-exceptions" && echo "supervisor may edit $1 (listed in $HOME_DIR/.fml-exceptions)" ;;
+  -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) launch "$@" ;;
+esac

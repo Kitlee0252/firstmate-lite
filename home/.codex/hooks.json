@@ -1,0 +1,66 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v fml >/dev/null 2>&1 && fml context --hook || true",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "command -v fml >/dev/null 2>&1 && fml hook sessionstart || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v fml >/dev/null 2>&1 && fml hook pretool",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v fml >/dev/null 2>&1 && fml hook posttool || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v fml >/dev/null 2>&1 && fml hook userprompt || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v fml >/dev/null 2>&1 && fml hook stop || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

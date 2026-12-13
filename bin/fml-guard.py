@@ -1,0 +1,774 @@
+#!/usr/bin/env python3
+"""fml-guard: the deterministic half of firstmate-lite, enforced by code instead of by the model.
+
+Run through `fml` (`fml hook <event>`, and the home watcher `fml` starts at launch). Stdlib only.
+
+  hook pretool       PreToolUse   deny by exit 2 + stderr (Claude, Codex): session lock, project edits,
+                                  merge/publish, worktree teardown safety, landing without the captain's word
+  hook posttool      PostToolUse  record every worker-start in data/backlog.md
+  hook userprompt    UserPromptSubmit  append the captain's words to state/captain-log.md
+  hook sessionstart  SessionStart / Stop  make sure the home watcher is alive (backstop)
+  ensure             start the home watcher unless it is already running (called by fml at launch)
+  watch              the home watcher: wake the supervisor's Orca terminal about stalled workers
+
+Env: FML_HOME (home dir), FML_HOLDS_LOCK (1 when fml found the lock holder in this process's
+ancestry), FML_SUP_PID, ORCA_TERMINAL_HANDLE, FML_WATCH_TICK / FML_STALL_SECS (watcher timing).
+"""
+import argparse
+import fcntl
+from datetime import date, datetime, timezone
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path(os.environ.get("FML_HOME") or Path.home() / "home/projects/firstmate-lite").resolve()
+STATE = HOME / "state"
+DATA = HOME / "data"
+LITE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+EXCEPTIONS = HOME / ".fml-exceptions"  # absolute paths the captain allowed the supervisor to edit; written only by the captain via `fml allow-edit`
+
+ORCH_WRITE = {
+    "worker-start", "send", "reply", "worker-stop", "worker-abandon", "worker-release", "worker-keep-open",
+    "coordinator-start", "coordinator-stop", "dispatch", "task-create", "task-update", "gate-create", "gate-resolve", "deny", "reset", "run-create", "run-use",
+}
+GIT_MUTATING = {
+    "fetch", "init", "clone", "commit", "push", "merge", "rebase", "reset", "checkout", "switch", "add", "rm", "mv", "tag", "stash",
+    "cherry-pick", "revert", "apply", "am", "clean", "restore", "pull", "branch", "worktree", "commit-tree", "update-ref",
+}
+GH_MUTATING = re.compile(r"\bpr\s+(merge|create|close|edit|ready|review|reopen)\b|\brelease\s+create\b|\bapi\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE)", re.I)
+FS_MUTATING = {"rm", "mv", "cp", "mkdir", "rmdir", "touch", "chmod", "chown", "ln", "install", "tee", "truncate", "dd", "patch", "rsync"}
+LANDING = re.compile(r"git\s+merge|gh(?:-axi)?\s+pr\s+merge|--ff-only|\b(land|merge|fast-forward)\b(?![- ](?:base|authority|posture))|合并|并入", re.I)
+NEGATED = re.compile(r"\b(no|not|never|don'?t|do not|without|nothing|禁止|不要|unless|until|must not|may not)\b", re.I)
+TMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
+
+
+def real(p, cwd=None):
+    p = os.path.expanduser(str(p))
+    if not os.path.isabs(p):
+        p = os.path.join(cwd or os.getcwd(), p)
+    return os.path.realpath(p)
+
+
+def under(p, root):
+    return p == root or p.startswith(root.rstrip("/") + "/")
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def lock_pid():
+    try:
+        return int((STATE / "session.lock").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def holds_lock():
+    v = os.environ.get("FML_HOLDS_LOCK")
+    if v is not None:
+        return v == "1"
+    lp = lock_pid()
+    if not alive(lp):
+        return False
+    a, n = os.getpid(), 0
+    while a and a > 1 and n < 12:
+        if a == lp:
+            return True
+        try:
+            a = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(a)], capture_output=True, text=True).stdout.strip() or 0)
+        except ValueError:
+            return False
+        n += 1
+    return False
+
+
+def projects():
+    """[(realpath, yolo_on)] from the `## Projects` table of data/captain.md."""
+    out, sect = [], ""
+    try:
+        lines = (DATA / "captain.md").read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        if line.startswith("## "):
+            sect = line
+        elif sect == "## Projects" and line.startswith("/"):
+            cells = [c.strip() for c in line.split("|")]
+            out.append((real(cells[0]), len(cells) > 2 and cells[2].lower() == "on"))
+    return out
+
+
+def deny(why):
+    sys.stderr.write(f"fml guard: {why}\n")
+    sys.exit(2)
+
+
+# ---------------------------------------------------------------- PreToolUse
+
+def protected_record(p):
+    return p in {str(STATE / name) for name in ("session.lock", "captain-log.md", "watch.pid")} or under(p, str(INBOX))
+
+
+def edit_allowed(path, cwd):
+    p = real(path, cwd)
+    if protected_record(p) or (under(p, str(HOME)) and not holds_lock()):
+        return False
+    try:
+        if any(l.strip() and under(p, real(l.strip())) for l in EXCEPTIONS.read_text().splitlines()):
+            return True
+    except OSError:
+        pass
+    if under(p, str(DATA)) or under(p, str(STATE)):
+        return True
+    if under(p, str(HOME)) or any(under(p, pr) for pr, _ in projects()):
+        return False
+    tmpdir = os.environ.get("TMPDIR")
+    return any(under(p, t) for t in TMP_ROOTS) or bool(tmpdir and under(p, real(tmpdir)))
+
+
+def check_edit_tool(tool, inp, cwd):
+    path = inp.get("file_path") or inp.get("notebook_path") or ""
+    if path and not edit_allowed(path, cwd):
+        deny(f"hard rule 1: the supervisor edits only its own data/ and state/ ({tool} on {path} refused). "
+             "Dispatch an Orca worker for project or contract changes; the captain can authorise one exact path with `fml allow-edit`.")
+
+
+def segments(cmd):
+    # Keep quoted multi-line briefs intact while splitting shell operators.
+    parts = re.split(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.|&&?|\|\|?|;|\n)""", cmd)
+    segment = ""
+    for part in parts:
+        if part in ("&&", "&", "||", "|", ";", "\n"):
+            if segment.strip():
+                yield segment.strip()
+            segment = ""
+        else:
+            segment += part
+    if segment.strip():
+        yield segment.strip()
+
+
+def toks(seg):
+    try:
+        return shlex.split(seg)
+    except ValueError:
+        return seg.split()
+
+
+def section(name):
+    active = False
+    for line in read(DATA / "captain.md").splitlines():
+        if line.startswith("## "):
+            active = line == "## " + name
+        elif active and line.strip() and not line.startswith("<!--"):
+            yield line.strip()
+
+
+def brief_gate(text, tokens):
+    for rule in section("Brief include"):
+        if rule not in text:
+            deny(f"missing standing brief rule: {rule}")
+    if re.search(r"^ship\b", text, re.M | re.I):
+        registered = [row.split("|") for row in section("Projects") if row.startswith("/") and row.split("|")[0].strip() in text]
+        if len(registered) != 1 or len(registered[0]) < 2:
+            deny("ship brief needs one registered project path")
+        mode = registered[0][1].strip()
+        if mode not in ("no-mistakes", "direct-PR", "local-only") or mode not in text or "never address the captain" not in text.lower():
+            deny(f"ship brief needs {mode} and never address the captain")
+    routes = list(section("Dispatch"))
+    if not routes or "task-create" in tokens:
+        return
+    kind = re.search(r"^(ship|scout)\b", text, re.M | re.I)
+    if not kind:
+        deny("Dispatch rules need a ship or scout line")
+    for route in routes:
+        cells = [c.strip() for c in route.split("|")]
+        if len(cells) != 4 or cells[0] not in ("ship", "scout", "default") or not all(cells):
+            deny(f"invalid Dispatch rule: {route}")
+        if cells[0] in (kind[1].lower(), "default"):
+            for flag, value in zip(("--agent", "--model", "--effort"), cells[1:]):
+                if value != "-" and (tokens.count(flag) != 1 or tokens[tokens.index(flag)+1:][:1] != [value]):
+                    deny(f"Dispatch rule requires {flag} {value}")
+            return
+    deny("no matching Dispatch rule")
+
+
+def verify(args):
+    """Check one immutable delivery using read-only Git or GitHub queries."""
+    if len(args) not in (5, 6) or args[0] not in ("ready", "landed"):
+        deny("expected ready|landed PROJECT BASE BRANCH SHA [PR_URL]")
+    stage, project, base, branch, sha, *url = args
+    matches = [[c.strip() for c in line.split("|")] for line in section("Projects")
+               if line.split("|")[0].strip() == project and project.startswith("/")]
+    if len(matches) != 1 or len(matches[0]) < 3 or not re.fullmatch("[a-f0-9]{40}", sha):
+        deny("need one registered project and a full SHA")
+    mode = matches[0][1]
+    if base == branch or any(not re.fullmatch(r"[\w./-]+", name) or name.startswith("-") for name in (base, branch)):
+        deny("invalid branch pair")
+
+    def query(*cmd):
+        return subprocess.check_output(cmd, text=True, stderr=subprocess.PIPE, timeout=3).strip()
+
+    def git(*cmd):
+        return query("git", "--no-optional-locks", "-C", project, *cmd)
+
+    if mode == "local-only" and not url:
+        target = "refs/heads/" + base
+        if stage == "landed":
+            git("merge-base", "--is-ancestor", sha, target)
+            return
+        if git("rev-parse", "refs/heads/" + branch) != sha:
+            deny("branch moved since review")
+        if git("symbolic-ref", "HEAD") != target or git("status", "--porcelain", "-uall"):
+            deny("wrong base or dirty checkout")
+        git("merge-base", "--is-ancestor", target, sha)
+        return
+    pr = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)", url[0]) if url else None
+    if mode not in ("no-mistakes", "direct-PR") or not pr:
+        deny("delivery mode needs a matching GitHub PR URL")
+    repo, number = pr.groups()
+    if git("remote", "get-url", "origin").removesuffix(".git") not in ("https://github.com/" + repo, "git@github.com:" + repo):
+        deny("origin mismatch")
+    if stage == "ready":
+        query("gh-axi", "pr", "checks", number, "-R", repo)
+    fields = query("gh-axi", "api", f"/repos/{repo}/pulls/{number}", "--jq",
+                   '[.head.sha,.base.ref,.head.ref,(if .merged then "merged" elif .draft then "draft" else .state end)] | join(" ")')
+    if fields.split() != [sha, base, branch, "open" if stage == "ready" else "merged"]:
+        deny("PR head, base, branch or state mismatch")
+
+
+def landing_gate(text):
+    if not any(LANDING.search(line) and not NEGATED.search(line) for line in text.splitlines()):
+        return
+    parts = toks(text.strip())
+    if len(parts) not in (5, 6) or parts[0] != "Land" or "\n" in text.strip():
+        deny("hard rule 2: send only Land PROJECT BASE BRANCH SHA [PR_URL] after review")
+    _, project, _, branch, _, *url = parts
+    if (STATE / "afk.md").exists():
+        deny("hard rule 2: no landing while away")
+    if not any(y and p == real(project) for p, y in projects()):
+        name = re.escape(url[0] if url else branch)
+        for line in reversed(read(STATE / "captain-log.md").splitlines()):
+            m = re.fullmatch(r"- (\d+) \S+ (.*)", line)
+            if not m or not re.search(rf"(?<![\w./-]){name}(?![\w./-])", m[2]):
+                continue
+            if (0 <= time.time() - int(m[1]) < 86400 and
+                    re.fullmatch(rf"(?:ok |please |请)?(?:land|merge|合并|并入)\s*{name}[.!。！]?", m[2], re.I)):
+                break
+            deny("hard rule 2: ask for fresh explicit approval naming the branch or URL")
+        else:
+            deny("hard rule 2: no matching approval")
+    try:
+        verify(["ready", *parts[1:]])
+    except (OSError, subprocess.SubprocessError) as exc:
+        deny(f"cannot verify landing: {exc}")
+
+
+def brief_text(segs_tokens, cwd):
+    """Text of the spec/body a write verb carries: inline value or the file it points at."""
+    out, t = [], segs_tokens
+    for i, a in enumerate(t):
+        if a.startswith(("--spec=", "--body=", "--spec-file=", "--body-file=", "--resolution=")):
+            deny("separate brief flags from their values")
+        if a in ("--spec", "--body", "--prompt", "--resolution") and i + 1 < len(t):
+            out.append(t[i + 1])
+        elif a in ("--spec-file", "--body-file") and i + 1 < len(t):
+            path = Path(real(t[i + 1], cwd))
+            if t[i+1] == "-" or not path.is_file():
+                deny("require a readable brief file")
+            try:
+                out.append(path.read_text())
+            except OSError as exc:
+                deny(f"cannot inspect brief: {exc}")
+    return "\n".join(out)
+
+
+def worktree_gate(t):
+    """orca worktree rm is allowed only for a clean worktree whose HEAD is already in the default branch."""
+    sel = next((t[i + 1] for i, a in enumerate(t) if a == "--worktree" and i + 1 < len(t)), "")
+    m = re.match(r"(?:path:|id:[^:]+::)(/.*)", sel)
+    if not m:
+        deny("worktree teardown needs an explicit `--worktree path:<abs>` selector so the landed-and-clean check can run.")
+    wt = m.group(1)
+    g = lambda *a: subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True)
+    if not os.path.isdir(wt) or g("rev-parse", "--git-dir").returncode:
+        deny(f"hard rule 3: {wt} is not a readable git worktree; cannot prove it holds no unlanded work.")
+    status = g("status", "--porcelain", "-uall")
+    if status.returncode or status.stdout.strip():
+        deny(f"hard rule 3: {wt} has uncommitted or untracked files; never discard them.")
+    base = next((b for b in ("main", "master") if g("rev-parse", "--verify", "-q", b).returncode == 0), None)
+    if not base or g("merge-base", "--is-ancestor", "HEAD", base).returncode:
+        deny(f"hard rule 3: the head of {wt} is not in {base or 'the default branch'}; it holds unlanded commits. Land it or get the captain's word to discard.")
+
+
+def check_bash(cmd, cwd):
+    locked = holds_lock()
+    eff = cwd
+    protected = [p for p, _ in projects()]
+    for seg in segments(cmd):
+        t = toks(seg)
+        if not t:
+            continue
+        while t and re.match(r"[A-Za-z_]\w*=", t[0]):
+            t = t[1:]
+        if not t:
+            continue
+        head = os.path.basename(t[0])
+        if head == "cd" and len(t) > 1:
+            eff = real(t[1], eff)
+            continue
+        rest = " ".join(t)
+        if head == "fml" and not locked and t[1:2] in (["hold"], ["answer"], ["inbox"]):
+            if t[1:] not in (["inbox", "list"], ["inbox", "receipts"]):
+                deny("home writes require the supervisor lock")
+        # the captain-only controls
+        if head == "fml" and len(t) > 1 and (t[1] in ("allow-edit",) or (t[1] == "lock" and "release" in t) or "--force" in t):
+            deny("`fml allow-edit`, `fml lock release` and `fml --force` are the captain's controls; run them in a normal terminal, not through the supervisor.")
+        if ".fml-exceptions" in rest or ".fml-managed" in rest:
+            deny("the supervisor's edit exceptions and managed-file records are the captain's to change.")
+        orch = None
+        if head == "orca":
+            pair = tuple(t[1:3])
+            if pair == ("workspace", "cleanup") and "run" in t:
+                deny("bulk cleanup bypasses the supervisor lock and landed check")
+            if not locked and (pair in {("agent", "launch"), ("agent", "send")} or
+                    t[1:2] in (["account"], ["automations"], ["repo"], ["reference"], ["project"]) and
+                    t[2:3] not in (["list"], ["show"], ["find"], ["runs"], ["setups"]) or
+                    pair == ("orchestration", "check") and not {"--peek", "--all"}.intersection(t)):
+                deny("this session does not hold the supervisor lock")
+            if len(t) > 2 and t[1] == "orchestration":
+                orch = t[2]
+                if orch in ("worker-list", "inbox") and "--help" not in t:
+                    scoped = any(flag == "--run" and re.fullmatch(KEY, value) or
+                                 orch == "inbox" and flag == "--terminal" and re.fullmatch("run:" + KEY, value)
+                                 for flag, value in zip(t, t[1:]))
+                    if not scoped:
+                        deny("specify --run ID or inbox --terminal run:ID from this home to avoid a host-wide read")
+            if orch in ORCH_WRITE or (len(t) > 2 and t[1] in ("worktree", "terminal") and t[2] in ("create", "rm", "set", "send", "close", "split")):
+                if not locked:
+                    deny("this session does not hold the supervisor lock (`fml context` says READ-ONLY): no dispatch, steering, landing or cleanup here.")
+            if "--force" in t:
+                deny("hard rule 3: never force a teardown; a refusal is a captain hold, not a `--force`.")
+            if len(t) > 2 and t[1] == "worktree" and t[2] == "rm":
+                worktree_gate(t)
+            if len(t) > 2 and t[1] == "terminal" and t[2] == "send":
+                deny("never type into another terminal; steer workers with `orchestration send`.")
+            if orch in ("worker-start", "send", "reply", "dispatch", "task-create", "gate-resolve"):
+                text = brief_text(t, eff)
+                if orch in ("worker-start", "task-create") and "--task" not in t:
+                    brief_gate(text, t)
+                landing_gate(text)
+        if head == "git" or (head in ("gh", "gh-axi") and GH_MUTATING.search(rest)):
+            args, repo = t[1:], eff
+            while args and args[0].startswith("-"):
+                flag = args.pop(0)
+                if flag in ("-C", "-c", "--git-dir", "--work-tree", "--config-env") and args:
+                    value = args.pop(0)
+                    if flag == "-C":
+                        repo = real(value, repo)
+            verb = args[0] if args else ""
+            if head == "git" and verb == "pull" and "--ff-only" in t and under(repo, LITE):
+                continue  # /update-lite on the captain's word: fast-forward the firstmate-lite checkout only
+            after = t[t.index(verb) + 1:] if verb in t else []
+            reads = {"branch": ("--list", "-l", "--show-current", "-a", "-r", "-v", "-vv", "--contains", "--merged"),
+                     "tag": ("-l", "--list"), "worktree": ("list",), "stash": ("list", "show")}
+            if verb in reads and after and after[0] in reads[verb] and not set(after).intersection({"-D", "-d", "-m", "-M", "--delete", "--move", "-f", "--force"}):
+                continue  # read-only form of a verb that can also change state
+            if head != "git" or verb in GIT_MUTATING:
+                deny("hard rules 1 and 2: the supervisor runs no state-changing git or gh command. Workers commit, push and land; the captain names what may merge.")
+        if head in ("npm", "pnpm", "yarn") and "publish" in t:
+            deny("hard rule 2: never publish; the captain's explicit word and a worker do that.")
+        # shell writes: filesystem verbs, sed -i / perl -i, and redirections
+        writes = []
+        if head in FS_MUTATING or (head in ("sed", "perl") and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:])):
+            writes += [a for a in t[1:] if a and not a.startswith("-") and (head not in ("sed", "perl") or os.path.isabs(a) or os.path.exists(real(a, eff)))]
+        for target in re.findall(r""">>?\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)""", seg):
+            writes.extend(toks(target))
+        for w in writes:
+            p = real(w, eff)
+            if under(p, str(HOME)) and (under(p, str(DATA)) or under(p, str(STATE))) and not locked:
+                deny("home writes require the supervisor lock")
+            if protected_record(p):
+                deny("protected supervisor record")
+            if any(under(p, pr) for pr in protected):
+                deny(f"hard rule 1: {w} is inside a project clone; the supervisor never edits projects. Dispatch an Orca worker.")
+            if under(p, str(HOME)) and not (under(p, str(DATA)) or under(p, str(STATE))):
+                deny(f"{w} is part of the supervisor's own contract, not its data/ or state/; change it through the repo, not the session.")
+        if not writes and head in ("sed", "perl") and any(under(real(a, eff), pr) for a in t[1:] if not a.startswith("-") for pr in protected) and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:]):
+            deny("hard rule 1: in-place edit of a project file.")
+
+
+def pretool(payload):
+    tool, inp = payload.get("tool_name", ""), payload.get("tool_input") or {}
+    cwd = payload.get("cwd") or os.getcwd()
+    if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
+        check_edit_tool(tool, inp, cwd)
+    elif tool == "apply_patch":  # Codex's edit tool carries the patch text
+        for f in re.findall(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$", str(inp.get("command", "")), re.M):
+            check_edit_tool(tool, {"file_path": f.strip()}, cwd)
+    elif tool == "Bash" or (tool in ("shell", "local_shell") and inp.get("command")):
+        c = inp.get("command", "")
+        check_bash(" ".join(c) if isinstance(c, list) else c, cwd)
+
+
+# ------------------------------------------------------------ record keeping
+
+BOOK = DATA / "backlog.md"
+INBOX = STATE / "inbox"
+HELD, OPEN = "## Held for captain", "## Open work"
+KEY = r"[a-zA-Z0-9][a-zA-Z0-9._-]*"
+
+
+def read(path):
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        return ""
+
+
+def rows(lines):
+    section = ""
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            section = line
+        m = re.match(rf"- \[({KEY})\] (.*)", line)
+        if m:
+            yield i, section, m[1], m[2]
+
+
+def until(body):
+    m = re.search(r"(?:^| )until=(\S+)", body)
+    if m:
+        try:
+            return date.fromisoformat(m[1])
+        except ValueError:
+            return date.min  # invalid deferrals demand attention
+
+
+def update_book(action, key, text, target=OPEN, defer=None):
+    DATA.mkdir(parents=True, exist_ok=True)
+    with (DATA / ".backlog.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lines = read(BOOK).splitlines()
+        matches = [r for r in rows(lines) if r[2] == key]
+        if action == "record" and matches:
+            return
+        if len(matches) > 1 or (matches and matches[0][1] not in (OPEN, HELD)):
+            deny("duplicate or retired id")
+        if action == "answer" and (not matches or matches[0][1] != HELD or text.strip() == "reconcile"):
+            deny("need a held id and an actual answer")
+        if matches:
+            i, _, _, old = matches[0]
+            lines.pop(i)
+            old = re.sub(r"^until=\S+ ", "", old)
+            if action == "answer":
+                text = old + " answer: " + json.dumps(text, ensure_ascii=False)
+            elif old != text:
+                text = text + " | " + old
+        if defer:
+            text = f"until={date.fromisoformat(defer)} {text}"
+        if target == "## Done":
+            target = next((s for s in lines if s.startswith("## Done")), target)
+        if target not in lines:
+            lines.extend(["", target])
+        lines.insert(lines.index(target) + 1, f"- [{key}] {text}")
+        temp = BOOK.with_suffix(".new")
+        temp.write_text("\n".join(lines) + "\n")
+        temp.replace(BOOK)
+
+
+def pending():
+    return [p for p in sorted(INBOX.glob("*.note")) if not p.with_suffix(".reply").exists()]
+
+
+def records(args):
+    verb, *rest = args
+    if verb == "inbox":
+        if rest in (["list"], ["receipts"]):
+            files = pending() if rest == ["list"] else sorted(INBOX.glob("*.reply"))
+            for path in files:
+                print(path.stem, path.read_text())
+            return
+        if len(rest) == 2 and rest[0] == "note" and rest[1].strip():
+            INBOX.mkdir(parents=True, exist_ok=True)
+            key = str(time.time_ns())
+            tmp = INBOX / (key + ".tmp")
+            tmp.write_text(rest[1])
+            tmp.rename(tmp.with_suffix(".note"))
+            print(key)
+            return
+        if len(rest) == 3 and rest[0] == "reply" and rest[1].isdigit() and rest[2].strip():
+            path = INBOX / (rest[1] + ".note")
+            if path not in pending():
+                deny("unknown or handled note")
+            with path.with_suffix(".reply").open("x") as reply:
+                reply.write(rest[2])
+            print("handled", path.stem)
+            return
+        deny("usage: fml inbox note TEXT | list | reply ID TEXT | receipts")
+    parser = argparse.ArgumentParser(prog="fml " + verb)
+    parser.add_argument("id")
+    parser.add_argument("text")
+    if verb == "hold":
+        parser.add_argument("--until")
+    else:
+        parser.add_argument("--release", action="store_true")
+    a = parser.parse_args(rest)
+    if not re.fullmatch(KEY, a.id) or not a.text.strip() or len(a.text.splitlines()) != 1:
+        deny("need an id and one line of text")
+    if verb == "hold":
+        update_book(verb, a.id, a.text.strip(), HELD, a.until)
+    else:
+        update_book(verb, a.id, a.text, OPEN if a.release else "## Done")
+    print(verb, a.id)
+
+
+def backlog_context():
+    lines = read(BOOK).splitlines()
+    hidden = {i for i, _, _, body in rows(lines) if (until(body) or date.min) > date.today()}
+    if hidden:
+        print(f"{len(hidden)} deferred, see data/backlog.md")
+    show = False
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            show = line in (HELD, OPEN)
+            remaining = 4800
+        if show and i not in hidden:
+            remaining -= len(line.encode()) + 1
+            if remaining < 0:
+                print("[section truncated, open data/backlog.md]")
+                show = False
+            else:
+                print(line)
+    notes = pending()
+    if notes:
+        print(len(notes), "pending notes (fml inbox list):", *(p.stem for p in notes[:8]))
+
+
+def posttool(payload):
+    """Every worker-start leaves a backlog line, written by code, before the model can forget."""
+    inp = payload.get("tool_input") or {}
+    cmd = inp.get("command", "") if isinstance(inp.get("command", ""), str) else ""
+    if "orchestration" not in cmd or "worker-start" not in cmd:
+        return
+    resp = json.dumps(payload.get("tool_response", ""))  # real output is `dispatchId=ctx_.. taskId=..`; --json output is JSON
+    ids = {k: (re.search(k + r"\W{0,6}([A-Za-z][A-Za-z0-9_]+)", resp) or [None, ""])[1] for k in ("dispatchId", "taskId", "runId")}
+    if not ids["dispatchId"]:
+        return
+    line = (f"auto-recorded {time.strftime('%Y-%m-%d %H:%M')}: worker started. "
+            f"owner: {ids['runId']} / {ids['taskId']} / {ids['dispatchId']}. next: supervisor, edit this line (project, mode, outcome).")
+    update_book("record", ids["dispatchId"], line)
+
+
+def userprompt(payload):
+    if not holds_lock():
+        return
+    p = (payload.get("prompt") or "").strip()
+    if not p or p.startswith("[fml watch]") or re.match(r"You have \d+ orchestration message", p):
+        return  # Orca and watcher wake-ups are not the captain
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "captain-log.md", "a") as f:
+        f.write(f"- {int(time.time())} {time.strftime('%Y-%m-%dT%H:%M:%S')} {' '.join(p.split())[:600]}\n")
+
+
+# ------------------------------------------------------------------ watcher
+
+def orca_json(*args, timeout=30):
+    try:
+        out = subprocess.run(["orca", *args, "--json"], capture_output=True, text=True, timeout=timeout).stdout
+        return json.loads(out).get("result") or {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def age_seconds(text):
+    m = re.match(r"\s*(\d+)\s*(s|m|h|d)", text or "")
+    return int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)] if m else None
+
+
+def idle_seconds(info, now, first_seen):
+    # Orca's concise lastActivity can predate the assignment on a reused terminal.
+    started = (info.get("dispatch") or {}).get("dispatchedAt")
+    evidence = (info.get("projection") or {}).get("evidence") or {}
+    observed = evidence.get("lastObservedAt")
+    if started:
+        try:
+            stamp = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+            if isinstance(observed, (int, float)):
+                return now - max(stamp, observed / 1000)
+            return now - max(stamp, first_seen)
+        except (ValueError, TypeError):
+            return now - first_seen
+    age = age_seconds(info.get("lastActivity"))
+    return now - first_seen if age is None else age
+
+
+def review_change(body):
+    """A reference links a review, but watch-pr only targets a bot chat."""
+    review = re.search(r"\breview=https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)@([a-f0-9]{40})\b", body)
+    if not review:
+        return
+    repo, number, sha = review.groups()
+    try:
+        state = subprocess.check_output(
+            ["gh-axi", "api", f"/repos/{repo}/pulls/{number}", "--jq",
+             'if .merged then "merged" elif .state == "closed" then "closed" else .head.sha end'],
+            stderr=subprocess.PIPE, text=True, timeout=5).strip()
+        if state != sha:
+            return state if state in ("merged", "closed") else "head changed"
+        checks = subprocess.run(["gh-axi", "pr", "checks", number, "-R", repo], capture_output=True, timeout=5)
+        return {0: "green", 8: "pending"}.get(checks.returncode, "checks failed or unavailable")
+    except (OSError, subprocess.SubprocessError):
+        return "unverified"
+
+
+def work_snapshot():
+    """Never list unscoped workers or consume the supervisor's messages."""
+    current = orca_json("orchestration", "run-current").get("runId")
+    runs = {current} if current else set()
+    due = {f"note {p.stem}" for p in pending() if p.stem.isdigit()}
+    for _, section_name, key, body in rows(read(BOOK).splitlines()):
+        if section_name not in (HELD, OPEN):
+            continue
+        when = until(body)
+        if when and when > date.today():
+            continue
+        owner = re.search(r"owner: (run_[\w-]+) /", body)
+        if owner:
+            runs.add(owner[1])
+        change = review_change(body)
+        if change:
+            due.add(f"review {key} {change}")
+        elif when or (section_name == OPEN and not owner and not re.search(r"\bowner:\s+\S", body)):
+            due.add(f"review {key}")
+    workers = []
+    for run in runs:
+        tasks = orca_json("orchestration", "task-list", "--run", run, "--ready")
+        for task in tasks.get("tasks", []):
+            key = task.get("taskId") or task.get("id")
+            if key and re.fullmatch(KEY, key):
+                due.add(f"ready {key}")
+        args = ["orchestration", "worker-list", "--run", run]
+        seen = set()
+        while True:
+            page = orca_json(*args)
+            workers.extend(page.get("workers", []))
+            cursor = page.get("nextCursor")
+            if not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+            args = args[:4] + ["--cursor", cursor]
+    return due, workers
+
+
+def watch():
+    sup = int(os.environ.get("FML_SUP_PID") or 0)
+    handle = os.environ.get("ORCA_TERMINAL_HANDLE", "")
+    tick = float(os.environ.get("FML_WATCH_TICK") or 60)
+    stall = float(os.environ.get("FML_STALL_SECS") or 600)
+    first, woke = {}, {}
+    pf = STATE / "watch.pid"
+    notified = set()
+    while alive(sup) and handle and lock_pid() == sup:
+        due, workers = work_snapshot()
+        notified.intersection_update(due)
+        alerts = sorted(due - notified)
+        stale = []
+        for w in workers:
+            d = w.get("dispatchId")
+            if not d or w.get("state") in ("succeeded", "failed", "cancelled", "canceled", "abandoned") or w.get("liveness") == "exited":
+                continue
+            info = orca_json("orchestration", "worker-show", "--dispatch", d, "--full")
+            now = time.time()
+            first.setdefault(d, now)
+            age = idle_seconds(info, now, first[d])
+            if age >= stall and now - woke.get(d, 0) >= stall:
+                elapsed = f"{int(age)}s" if age < 60 else f"{int(age // 60)}m"
+                stale.append((d, f"{d} (idle {elapsed})"))
+        if (alerts or stale) and alive(sup) and lock_pid() == sup:
+            message = "[fml watch] Not a captain message. "
+            if alerts:
+                message += "Check fml context and fml inbox list: " + ", ".join(alerts) + ". "
+            if stale:
+                message += "No activity from: " + "; ".join(note for _, note in stale)
+                message += ". Run orca orchestration worker-show --dispatch <id> for each. Stay silent for a declared wait."
+            sent = subprocess.run(["orca", "terminal", "send", "--terminal", handle, "--enter", "--text", message],
+                                  capture_output=True)
+            if sent.returncode == 0:
+                notified = due
+                woke.update({d: time.time() for d, _ in stale})
+        time.sleep(tick)
+    try:
+        if pf.read_text().split()[0] == str(os.getpid()):
+            pf.unlink()
+    except (OSError, IndexError):
+        pass
+
+
+def ensure(sup=None):
+    sup = sup or int(os.environ.get("FML_SUP_PID") or 0) or lock_pid()
+    if not (sup and alive(sup) and os.environ.get("ORCA_TERMINAL_HANDLE")):
+        return
+    pf = STATE / "watch.pid"
+    try:
+        wpid, spid = pf.read_text().split()[:2]
+        if alive(wpid) and spid == str(sup):
+            return
+    except (OSError, ValueError):
+        pass
+    STATE.mkdir(parents=True, exist_ok=True)
+    p = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "watch"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         env={**os.environ, "FML_SUP_PID": str(sup)})
+    pf.write_text(f"{p.pid} {sup}\n")
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "backlog":
+        return backlog_context()
+    if cmd in ("hold", "answer", "inbox", "verify"):
+        try:
+            if cmd == "verify":
+                verify(argv[2:])
+                print(*argv[2:])
+                return
+            return records(argv[1:])
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            deny(str(exc))
+    if cmd == "watch":
+        return watch()
+    if cmd == "ensure":
+        return ensure()
+    if cmd == "hook" and len(argv) > 2:
+        ev = argv[2]
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            return  # malformed transport fails open, like Firstmate's hooks
+        if ev == "pretool":
+            pretool(payload)
+        elif ev == "posttool":
+            posttool(payload)
+        elif ev == "userprompt":
+            userprompt(payload)
+        elif ev in ("sessionstart", "stop"):
+            if holds_lock():
+                ensure(lock_pid())
+        return
+    sys.stderr.write(__doc__ or "")
+    sys.exit(64)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

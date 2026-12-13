@@ -1,0 +1,34 @@
+# firstmate-lite
+
+A lightweight [Firstmate](https://github.com/kunchenguid/firstmate) supervisor for Orca.
+It delegates coding tasks to Orca workers, tracks open work across sessions and asks before merging.
+
+## Install in this checkout
+
+Use a Unix shell with Git, Python 3.10+, Orca with its CLI, and Claude Code or Codex CLI.
+From the checkout root, put the launcher on your PATH so client hooks can find it.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+./install.sh --home "$PWD" --dry-run
+./install.sh --home "$PWD"
+fml home
+```
+
+Open this folder as a local Orca workspace and run `fml` for Claude Code or `fml codex`.
+Review the project instructions and hooks before granting trust.
+The optional status button uses the checkout containing `orca-plugin/fml-button` and runs `./bin/fml` there.
+
+## Home layout
+
+The installer copies templates from `home/` and links project skills to `skills/`.
+Git ignores the installed copies, client settings, skill links, local grants, `.fml-managed` and private `data/`, `state/` and `config/`.
+Keep personal preferences in `data/captain.md` and back up private files separately.
+After moving the checkout, repeat the install to refresh the launcher link.
+
+`fml` checks `FML_HOME` first, then its own checkout if both `.fml-managed` and `AGENTS.md` exist, then `~/home/projects/firstmate-lite`.
+For a separate home, export `FML_HOME` as an absolute path and run `./install.sh` with that environment.
+Use the same environment when launching and uninstalling.
+
+Run `tests/run.sh` for offline checks including plugin tests when Node.js is available.
+See the [中文使用说明](docs/README.md), [maintenance guide](docs/MAINTENANCE.md) and [MIT license](LICENSE).

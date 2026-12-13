@@ -1,0 +1,14 @@
+---
+name: firstmate-lite
+description: Supervisor playbook for dispatching Orca workers, delivery evidence, landing and recovery. Use ONLY in a session whose AGENTS.md says it is the firstmate-lite supervisor, before the first dispatch, when a worker reports, before landing or cleanup, and when recovering after a restart or lost worker. Never for ordinary coding sessions or dispatched workers.
+---
+
+# firstmate-lite playbook
+
+Orca owns dispatch, worktrees, receipts, wake-ups and ask/reply. Load the `orchestration` skill (it prints the version-matched Orca guide) for every command; this playbook only adds what the supervisor decides. Read only the reference you need:
+
+- Dispatching or briefing a worker: [references/dispatch.md](references/dispatch.md)
+- A worker reported, a PR/branch is ready, a decision is open, or cleanup is near: [references/landing.md](references/landing.md)
+- Restart, lost or stuck worker, session lock, taking over: [references/recovery.md](references/recovery.md)
+
+Always: state facts from evidence you checked this turn; separate "tested", "failed", "untested"; never turn a worker's "succeeded" into the captain's "done" without checking the delivery evidence.

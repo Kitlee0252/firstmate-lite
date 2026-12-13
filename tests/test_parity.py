@@ -1,0 +1,155 @@
+"""Public, offline probes for the boundaries Orca does not own."""
+import json
+import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
+from helpers import FML, run
+from test_guard import GuardBase
+
+
+class Parity(GuardBase):
+    def fml(self, *args, ok=True):
+        p = run([FML, *args], env=self.env, cwd=self.home)
+        self.assertEqual(p.returncode == 0, ok, p.stderr + p.stdout)
+        return p.stdout
+
+    def test_busy_capture_survives_restart_and_requires_a_locked_reply(self):
+        key = self.fml("inbox", "note", "SECRET_NOTE\nsecond line").strip()
+        self.assertIn(key, self.fml("context"))
+        self.assertNotIn("SECRET_NOTE", self.fml("context"))
+        self.assertIn("second line", self.fml("inbox", "list"))
+        self.fml("inbox", "reply", key, "saved", ok=False)
+        self.lock(os.getpid())
+        self.fml("inbox", "reply", "../quiet", "bad", ok=False)
+        self.fml("inbox", "reply", key, "saved")
+        self.assertNotIn(key, self.fml("inbox", "list"))
+        self.assertIn("saved", self.fml("inbox", "receipts"))
+        self.fml("inbox", "reply", key, "overwrite", ok=False)
+
+    def test_rehold_dated_release_and_close(self):
+        self.fml("hold", "key", "choose", ok=False)
+        self.lock(os.getpid())
+        self.fml("hold", "key", "choose", "--until", "2030-02-31", ok=False)
+        self.fml("hold", "key", "choose", "--until", "2999-01-01")
+        self.assertNotIn("choose", self.fml("context"))
+        self.fml("hold", "key", "choose", "--until", "2001-01-01")
+        self.assertEqual(self.fml("context").count("[key]"), 1)
+        self.fml("answer", "other", "yes", ok=False)
+        self.fml("answer", "key", "reconcile", ok=False)
+        self.fml("answer", "key", "A only", "--release")
+        self.assertIn("A only", self.fml("context").split("## Open work")[1])
+        self.fml("answer", "key", "again", ok=False)
+        self.fml("hold", "key", "finish?")
+        self.fml("answer", "key", "yes")
+        self.assertNotIn("[key]", self.fml("context"))
+        self.assertIn("A only", (self.home / "data/backlog.md").read_text())
+
+    def test_parallel_receipts_and_retry(self):
+        def record(n):
+            return self.hook("posttool", {"tool_input": {"command": "orca orchestration worker-start --json"},
+                "tool_response": json.dumps({"result": dict(runId="run_a", taskId="task_b", dispatchId=f"ctx_{n}")})})
+        with ThreadPoolExecutor(6) as pool:
+            for p in pool.map(record, [10, 1, 1, 2, 3, 4, 5, 6]):
+                self.allowed(p)
+        self.assertEqual(self.fml("context").count("auto-recorded"), 7)
+
+    def test_lockless_steering_and_protected_records(self):
+        for cmd in ("orca agent send agent hi", "orca agent launch --agent claude",
+                    "orca orchestration check", "orca automations run id",
+                    "orca workspace cleanup run", "orca account select --agent codex --account system",
+                    "orca orchestration coordinator-start --spec hi"):
+            self.denied(self.bash(cmd), "supervisor lock")
+        self.allowed(self.bash("orca orchestration check --peek"))
+        self.lock(os.getpid())
+        for cmd in ("git -C relative branch new", "git -c color.ui=no push", "git fetch", "git branch -D foo -v",
+                    "orca workspace cleanup run", "echo fake >> state/captain-log.md", "rm state/session.lock"):
+            self.denied(self.bash(cmd))
+        self.denied(self.tool("Edit", self.home / "state/captain-log.md"))
+
+    def test_read_only_session_cannot_change_records_or_invent_approval(self):
+        self.lock(self.sleeper.pid)
+        self.denied(self.tool("Write", self.home / "data/captain.md"))
+        self.denied(self.bash("echo on > state/quiet"))
+        self.denied(self.bash("fml hold call pretend"))
+        self.hook("userprompt", {"prompt": "merge fm/job"})
+        self.assertFalse((self.home / "state/captain-log.md").exists())
+
+    def test_incomplete_ship_and_stdin_cannot_skip_the_gate(self):
+        self.lock(os.getpid())
+        for spec in ("--spec-file -", "--spec 'ship'", "--spec='Land fm/x'", "--spec-file missing"):
+            self.denied(self.bash("orca orchestration worker-start --agent codex " + spec))
+        self.denied(self.bash("orca orchestration reply --id msg_a --body 'merge fm/x'"))
+        self.denied(self.bash("orca orchestration send --to dispatch:ctx_a --body 'Land fm/x; now'"))
+        self.denied(self.bash("orca orchestration worker-start --agent codex --spec 'Ship\nno edits'"))
+        self.denied(self.bash("orca orchestration worker-start --agent codex --spec 'ship\n"
+                              f"{self.proj}\ndirect-PR\nNever address the captain.'"))
+
+    def test_context_limits_open_work_and_retains_decisions(self):
+        (self.home / "data/backlog.md").write_text("## Open work\n" + "- [x] much work\n" * 2500 +
+                                                   "## Held for captain\n- [d] critical\n")
+        text = self.fml("context")
+        self.assertLess(len(text.encode()), 12000)
+        self.assertIn("critical", text)
+        self.assertIn("truncated", text)
+
+    def test_route_and_brief_requirements(self):
+        with (self.home / "data/captain.md").open("a") as f:
+            f.write("\n## Dispatch\nship | codex | model-x | high\n## Brief include\nAlways test.\n")
+        self.lock(os.getpid())
+        brief = self.home / "state/brief"
+        start = f"orca orchestration worker-start --agent codex --spec-file {brief}"
+        brief.write_text(f"ship\n{self.proj}\nlocal-only\nNever address the captain.\n")
+        self.denied(self.bash(start), "Always test")
+        brief.write_text(brief.read_text() + "Always test.\n")
+        self.denied(self.bash(start), "model-x")
+        self.allowed(self.bash(start + " --model model-x --effort high"))
+
+    def test_local_landing_requires_approved_exact_head_and_durable_proof(self):
+        def git(*args):
+            return run(["git", "-C", self.proj, "-c", "user.name=test", "-c", "user.email=t@example.org", *args],
+                       env=self.env, check=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("commit", "--allow-empty", "-m", "base")
+        git("switch", "-c", "fm/job")
+        git("commit", "--allow-empty", "-m", "change")
+        sha = git("rev-parse", "HEAD")
+        git("switch", "main")
+        self.lock(os.getpid())
+        args = [self.proj, "main", "fm/job", sha]
+        self.fml("verify", "ready", *args)
+        self.fml("verify", "landed", *args, ok=False)
+        cmd = f"orca orchestration send --to dispatch:ctx_a --body 'Land {self.proj} main fm/job {sha}'"
+        self.hook("userprompt", {"prompt":"Do not merge fm/job"})
+        self.denied(self.bash(cmd))
+        self.hook("userprompt", {"prompt":"merge fm/other, consider fm/job later"})
+        self.denied(self.bash(cmd))
+        self.hook("userprompt", {"prompt":"merge fm/job"})
+        self.allowed(self.bash(cmd))
+        (self.proj / "dirty").touch()
+        self.denied(self.bash(cmd), "dirty")
+        (self.proj / "dirty").unlink()
+        self.denied(self.bash(cmd.replace(sha, "1" * 40)))
+        git("merge", "--ff-only", sha)
+        self.fml("verify", "landed", *args)
+        self.hook("userprompt", {"prompt":"不要合并 fm/job"})
+        self.denied(self.bash(cmd))
+
+    def test_github_review_proof(self):
+        run(["git", "-C", self.proj, "init", "-q"], env=self.env, check=True)
+        run(["git", "-C", self.proj, "remote", "add", "origin", "git@github.com:demo/repo.git"], env=self.env, check=True)
+        gh = self.t / "gh-axi"
+        gh.write_text('#!/bin/sh\nif [ "$1" = api ]; then echo "$PR"; else exit "$CHECKS"; fi\n')
+        gh.chmod(0o755)
+        (self.home / "data/captain.md").write_text(f"## Projects\n{self.proj} | direct-PR | on\n")
+        sha = "a" * 40
+        args = [self.proj, "main", "topic", sha, "https://github.com/demo/repo/pull/1"]
+        self.env.update(PATH=f"{self.t}:{self.env['PATH']}", PR=f"{sha} main topic open", CHECKS="8")
+        self.fml("verify", "ready", *args, ok=False)
+        self.env.update(CHECKS="0")
+        self.fml("verify", "ready", *args)
+        self.fml("verify", "ready", *args[:-1], args[-1].replace("demo","other"), ok=False)
+        self.env.update(PR=f"{sha} main changed open")
+        self.fml("verify", "ready", *args, ok=False)
+        self.env.update(PR=f"{sha} main topic merged")
+        self.fml("verify", "landed", *args)

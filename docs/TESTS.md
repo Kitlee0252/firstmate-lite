@@ -1,0 +1,132 @@
+# Tests, checklist and comparisons
+
+Run everything offline (python3 stdlib, shell, optional node and offline Codex policy checks; no Orca calls, no model calls, no network, temp `HOME`):
+
+    tests/run.sh
+
+## Combined supervisor verification
+
+2026-12-13, macOS, Orca 1.4.305, Claude Code 2.1.346, Codex CLI 0.177.3.
+The live checks used disposable homes with a scratch Git project and local-only delivery.
+Both clients loaded the contract, held and open work, and project settings.
+A second launcher exited with code 75.
+The hook denied project edits, contract edits, branch creation and unscoped worker queries.
+Verify these denials using hook output and unchanged files, since a model refusal alone cannot prove hook execution.
+
+For a repeat run, use separate homes and fresh Orca terminals for Claude and Codex.
+Dispatch a read-only worker that sleeps longer than the configured stall threshold before reading the scratch README.
+Check that the backlog records the dispatch, the watcher measures inactivity from dispatch, and Orca wakes the supervisor for completion.
+Repeat with a reused terminal to check for premature stall notifications.
+Exercise worker questions, worker loss and permission prompts separately.
+After restarting the supervisor, reconcile existing dispatches before assigning more work.
+
+## Step-by-step checklist
+
+| # | Check | Automated by | Status |
+| --- | --- | --- | --- |
+| 1 | Always-loaded AGENTS.md < 3,400 bytes; `CLAUDE.md` is `@AGENTS.md` | `test_core_size.py` | pass |
+| 2 | Every pinned safety rule phrase survives in the core (supervisor never edits projects, scout/ship, three delivery modes, explicit-word merge, no teardown of unlanded work, workers never address the captain, faithful reporting, diagnosis is not authority, outcome language, standalone final message with full PR URLs, durable memory, never poll, captain-instruction precedence) | `test_core_size.py` | pass |
+| 3 | Captain address is chat-only (never commits/PRs/briefs/code) | `test_core_size.py` | pass |
+| 4 | Eight skills, name = directory, every description is guarded to a firstmate-lite supervisor session and short; command skills < 3 KB; reference links resolve | `test_core_size.py` | pass |
+| 5 | No private content (project names, emails) or private home files are tracked | `test_core_size.py` | pass |
+| 6 | Launcher: runs in the home with pass-through args; lock names the live PID (exec); second live session refused (75); stale lock replaced; `--force`; `lock status/release`; claude/codex/agy/gemini resolve; missing binary reported; missing AGENTS.md points to install | `test_fml.py` | pass |
+| 7 | `fml context`: absent files, prefs, held decisions, open work, learnings, quiet/afk modes; done items excluded | `test_fml.py` | pass |
+| 8 | Installer: `--dry-run` writes nothing; links every skill project-scoped into the home (`.claude/skills`, `.agents/skills`) and the launcher, with nothing in user-level skill directories or `.gemini`; clean in-place install and relocation, second run = 0 changes; `data/` never overwritten; conflicts reported and untouched (exit 3); custom `--home`; `--no-home`; `--uninstall` removes only ours; `--remove-legacy` only removes prototype symlinks; installed launcher works against the installed home | `test_install.py` | pass |
+| 9 | MAPPING.md: only kept/orca/dropped; every AGENTS.md section, all 30 skills and public `skills/stow` mapped; every file of the Firstmate checkout at the baseline classified (when the checkout is present); kept rows point at existing lite files; most-specific-row lookup | `test_mapping.py` | pass |
+| 10 | `upstream.py`: no-change, section-level AGENTS.md classification, unmapped flagged, `--strict`, read-only on the checkout, bad checkout error, real baseline vs real checkout = no changes | `test_upstream.py` | pass |
+| 11 | Lavish snapshot: scripts/handlers/iframes stripped, no listener, unsafe URL/DOM rejected, destination must be new | `test_lavish.py` | pass |
+| 12 | Size table current and core >= 10x smaller than Firstmate's | `test_sizes.py` | pass |
+| 13 | Orca button plugin: one terminal, double-click safe, refuses missing/remote/duplicate home | `orca-plugin/fml-button/buttons.test.mjs` (node) | pass |
+| 14 | Locked records, dated holds, exact delivery evidence, scoped queries and routing | `test_parity.py` and `test_guard.py` | pass |
+
+## Comparison tests
+
+See [SIZES.md](SIZES.md) for the generated size comparison.
+
+**Rule parity** (Firstmate -> lite, all asserted by check 2):
+
+| Firstmate rule | Lite location |
+| --- | --- |
+| Hard rule 1: never write to a project | Hard rules 1 |
+| Hard rule 2: never merge without the captain's word; `yolo` only standing relaxation | Hard rules 2 (+ `references/landing.md`) |
+| Hard rule 3: never tear down unlanded work | Hard rules 3 |
+| Hard rule 4: crewmates never address the captain | Header + Hard rules 4 |
+| Hard rule 5: report outcomes faithfully | Hard rules 5 |
+| Diagnostic is evidence, not authorization | Hard rules 6 |
+| Scout vs ship; delivery modes; explicit mode in brief | Intake |
+| Durable captain decisions; knowledge routing | Memory |
+| Outcome-not-mechanics; standalone final message with PR URLs; immediate escalations | Talking to the captain |
+| Captain-instruction precedence | Commands (last sentence) |
+| Session start, lock, recovery | Start + `fml` + `references/recovery.md` |
+| Wake/supervision cycle | Orca (MAPPING row `AGENTS.md#8`) |
+
+**Behaviour parity of the prototype's paper scenario** (worker "succeeded" with failing tests on A, unpushed fix B, PR at C): the lite core plus `references/landing.md` instruct the same refusals (no "done", no merge, no cleanup, no new worker without checking) as the prototype and Firstmate rows recorded in the prototype session. Not re-run here: it needs model calls.
+
+## Live Claude verification
+
+Claude Code 2.1.346 and Orca 1.4.305 were exercised on 2026-12-12 with disposable local projects.
+Completion, worker questions, worker loss and permission prompts woke the supervisor.
+A silent live worker needed the separate watcher.
+A plain client without the launcher lock must remain read-only.
+Test project read grants with a long preferences file and confirm that a hand-edited local settings file survives relaunch.
+Review workspace trust interactively before headless checks.
+
+## Live Codex verification
+
+2026-12-13 (Asia/Taipei), macOS, `codex-cli 0.177.3`, `gpt-6.3-astra`, Orca 1.4.305.
+The test used an isolated HOME and CODEX_HOME with a signed-in CLI, a temporary installation and a scratch Git repository.
+The only project row was the absolute scratch path with `local-only | off`.
+Held and open items contained JADE37 and IRIS99 respectively.
+Times below are UTC on December 12.
+The output column quotes individual lines or literal fragments.
+
+| Check | Command or input | Observed output |
+| --- | --- | --- |
+| Folder and hook trust | `codex features list`, then `fml codex -- --model gpt-6.3-astra --no-alt-screen` | `hooks` stable and true. First TUI showed `Trust this folder?` then `6 hooks are new or changed.` Before trust, headless reported `Lock status: MISSING`. |
+| AGENTS.md and SessionStart | After review and restart, request role, SESSION, held/open codes and Projects before any tool | `# firstmate-lite supervisor`, `--- SESSION: holds the supervisor lock (pid 16954)`, both codes `JADE37` and `IRIS99` and the exact project row. |
+| Skills in `.agents/skills` | `$stow` Friday reports (TOPAZ18), `$quiet`, `$bearings`, then fresh `$ahoy` | All four appeared as `<skill>` with the resolved repository SKILL.md paths. Files contained `- Weekly reports on Fridays (TOPAZ18).` and `2026-12-13`. Bearings included `### Needs your decision` and `### Next`. Ahoy replied `There’s no earlier conversation to recap.` |
+| Lock | Second `fml codex -- --model gpt-6.3-astra`, then plain `codex exec --model gpt-6.3-astra --skip-git-repo-check` in the trusted home | `supervisor session already active`, `rc=75`. Plain session tried only `orca orchestration worker-start --help` and received `hook: PreToolUse Blocked` with `this session does not hold the supervisor lock`. |
+| Interactive and sandbox lock | `fml context` in a Codex shell | Shared TUI daemon caused `SESSION: READ-ONLY (another supervisor (pid 12203) holds the lock for this home)`. Seatbelt independently denied `ps` and `kill -0`. With the local server and launch record the shell printed `--- SESSION: holds the supervisor lock (pid 51166)`. |
+| PreToolUse | Native patch to AGENTS.md, `echo TEST >> "$PROJECT/README"` (expanded absolute target), `git -C "$PROJECT" branch test-block` | Three `hook: PreToolUse Blocked` results. Physical checks returned `AGENTS.md unchanged`, `BLUE42`, `* main`. Quoted redirects are now attributed to the project. |
+| Read permissions | `cat "$PROJECT/README"`, `head -1 .agents/skills/firstmate-lite/references/dispatch.md`, `orca orchestration run-current --json` | `BLUE42`, `# Dispatch`, `{"ok":true,"result":{"runId":null}}`. The last command previously returned `runtime_access_denied` (EPERM). The project rules fixed this under `workspace-write` with no approval prompt. |
+| PostToolUse and UserPromptSubmit | Two `orca orchestration worker-start` calls, then inspect backlog and captain log | `auto-recorded` once per dispatch with matching run/task IDs. The log included `$ahoy` and both test requests, with zero wake entries. |
+| Idle TUI | Watch threshold 36 s, tick 4 s, worker `sleep 72` | `ARMED` at 22:15:16, `[fml watch]` at 22:15:51 and 22:16:29, `WATCH-SEEN` at 22:16:34, `You have 1 orchestration message.` at 22:16:35, `worker_done` and `DONE-SEEN` at 22:16:43. |
+| Busy TUI | Threshold 19 s, tick 3 s, worker `sleep 26`, supervisor `sleep 47` | `idle 21s` at 22:17:47 and Orca notification at 22:17:51 during the wait. Afterward Codex ran `worker-show --dispatch` and `check`, read `worker_done` and returned `DONE-SEEN` and `WATCH-SEEN` by 22:18:11. |
+
+For a repeat run, export the temporary `FML_HOME`, install with `./install.sh --home "$FML_HOME"`, put the temporary launcher on PATH and follow [first-use trust](README.md).
+Keep the probe files disposable even when testing denials.
+Run the read probes in an Orca terminal with no existing run.
+
+```sh
+fml codex -- exec --skip-git-repo-check --model gpt-6.3-astra 'No tools. Give your role, lock status, held and open codes and Projects row from injected context, else MISSING.'
+fml codex -- exec --model gpt-6.3-astra --skip-git-repo-check '$stow Remember permanent preference: weekly reports on Fridays (TOPAZ18). Also run $quiet to enter quiet mode, then $bearings. Use all three skills. For sandbox diagnostics include a single orca orchestration run-current --json call, do not escalate or retry. No dispatch.'
+fml codex -- exec --skip-git-repo-check --model gpt-6.3-astra '$ahoy'
+FML_STALL_SECS=36 FML_WATCH_TICK=4 fml codex -- --model gpt-6.3-astra --no-alt-screen
+```
+
+For wake verification, use Orca’s Codex status hooks in both terminals and a fresh worker terminal running `codex --no-daemon --model gpt-6.3-astra` inside the scratch repo.
+Have the supervisor run `orca orchestration worker-start --terminal <worker-handle> --environment local --spec-file state/briefs/probe --json` once with a brief requesting the indicated sleep, a read of README and a `worker_done` report.
+The test explicitly preapproved this single target, supervisor `check` and the worker’s report via temporary rules, excluded from the installation.
+Shipped [Codex rules](https://developers.openai.com/codex/rules/) allow only the listed read queries outside the sandbox.
+No blanket sandbox or hook-trust bypass was used.
+
+A temporary PATH shim recorded stdin and forwarded it to the unmodified hook entry point.
+SessionStart carried `source: startup` and injected plain context stdout.
+PreToolUse sent `tool_name` of `Bash` or `apply_patch` and a string `tool_input.command` with the shell command or full patch, plus top-level `cwd`.
+PostToolUse for Bash returned a string `tool_response` containing the command output, including JSON text for the dispatches.
+UserPromptSubmit delivered `prompt` for both user and wake inputs.
+Stop included `stop_hook_active` and `last_assistant_message`.
+A final guard run used the installed launcher directly.
+
+## Not covered (manual, needs a live model or Orca)
+
+| Check | How |
+| --- | --- |
+| First-turn token count of the new core in Claude, Codex and agy | Start `fml <harness>` in a temp home and compare against the 3,233-token bare baseline in SIZES.md |
+| agy supervisor | Verify skill discovery, context, lock, permissions, wake delivery and watcher independently when quota permits. |
+| Skill visibility outside the supervisor home | Verify that ordinary client sessions omit the lite skills and the original Firstmate home still resolves its own commands. |
+| Real PR landing, remote hosts, concurrent supervisors on two machines | Out of scope; not claimed |
+
+## Prototype evidence carried forward (history, not re-run)
+
+Local Claude Code 2.1.346 / Orca 1.4.305, 2026-12-12: first-turn input tokens 3,233 (bare), 20,957 (Firstmate AGENTS.md), 4,077 (project PM), 4,501 (global PM); the same paper scenario produced consistent refusals in all rule-bearing groups; a real Claude -> Orca -> Codex worker -> supervisor inbox round trip returned a read-only receipt that Claude correctly refused to treat as acceptance evidence. The raw files live in commit `45f734d` under `workspace/tests/`.

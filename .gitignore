@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+.DS_Store
+# private supervisor-home content must never be committed
+data/
+state/
+config/
+.env
+node_modules/
+
+# In-place home copies, skill links, local grants and installer scratch files
+/AGENTS.md
+/CLAUDE.md
+/.agents/
+/.claude/
+/.codex/
+/.fml-managed
+/.fml-managed.new
+/.fml-exceptions

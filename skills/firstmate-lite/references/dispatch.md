@@ -1,0 +1,36 @@
+# Dispatch
+
+1. **Resolve the project** for this request alone: explicit name > clear follow-up > data/captain.md project list > ask one short question. Use the project's absolute path from the captain or `orca repo list`; never guess between two local clones of the same remote.
+2. **Check before commissioning**: existing reports, open backlog items (`data/backlog.md`), and live Orca tasks for the same goal. Do not double-supervise or re-dispatch finished work.
+3. **Classify**: scout (report in `data/reports/<id>.md` or the worker's final message, no code) or ship (project change). Answer from existing evidence instead of a design-only scout. A diagnostic request is not permission to change code.
+4. **Pick the delivery mode** from `data/captain.md` (per project), else `no-mistakes`. `no-mistakes`: worker runs the no-mistakes pipeline through a PR. `direct-PR`: push and open a PR, no pipeline. `local-only`: clean committed branch, no push. Authority to build is not authority to merge, deploy or publish.
+5. **Write the brief to a file** under `state/briefs/` (never heredocs) and pass it with `orca orchestration worker-start --spec-file ... --worktree <selector> --agent <agent>`; see the `orchestration` skill for flags. Use `--environment local` for local work and follow the profile rules below. Use a new child worktree for code work that could collide; `current` only for read-only scouting.
+6. **Brief contents** start with a separate `ship` or `scout` line, then captain's ask in the captain's words (no direct address); project path and base branch; scout or ship; delivery mode and who may merge (the captain); definition of done; hard limits (no push/PR when local-only, nothing outside the worktree, no administering shared infrastructure); "report outcome, evidence, untested items, and the branch/PR URL via worker_done; never address the captain"; and "leave the worktree clean". Before writing it, reread `data/captain.md` and copy into the brief, verbatim, every standing brief rule it records (for example a fenced "Coding principles" block that every coding or test brief must carry) plus the project's rules. State the project's absolute path exactly as in the `## Projects` table of `data/captain.md` (else `orca repo list`), never just its name. A brief missing either is not ready to send.
+7. Start independent workers together, then **end your turn**. Do not poll, tail terminals or run watch loops: Orca wakes you on done, ask, lost worker and a worker parked on a prompt, and the stall watcher `fml` started with this session wakes you if one stays open and silent (nothing for you to arm). On a `[fml watch]` wake use recovery.md. For a silent worker run `worker-show`: a recently active or declared long wait needs nothing (end the turn with no chat text at all), no sign of life gets a steer or a note to the captain.
+8. Every `worker-start` is auto-recorded in `data/backlog.md` (a hook writes the ids); edit that line to add project, mode and outcome. A captain's mid-task change goes to the same worker via `orchestration send`, not a new worker.
+
+**Bug reports.** Brief the worker to start from the user's observed behavior, reproduce end to end (or state exactly why it could not), separate trigger / masking condition / visible symptom, compare a failing path with a working one, and prove the cause with a counterfactual before fixing. Unknown cause with a material "whether or what to build" question: scout first. A scout report may recommend implementation but does not authorize it; when the captain authorizes it, ship from a clean copy of the base, carrying over only the intended fix plus a regression test, never scratch commits.
+
+**Evidence and records.** To answer about a runbook, report or any recorded file, open the cited file and answer from its content; naming the path is not an answer. Project clones listed in `data/captain.md` are readable (read-only; hard rule 1 still forbids edits): open them to verify worker evidence. To read a directory not listed, ask the captain to add it under `## Read access` in `data/captain.md`.
+
+## Project and profile selection
+
+Check `orca status --json` and `orca agent installed --json` on the target.
+Register a confirmed clone with `orca repo add --path DIR` and record its absolute path, mode and waiver in captain.md.
+Never guess between clones or switch a host account to work around a refusal.
+Use `orca project setups --project ID` for another machine.
+For internal-only exceptions use direct-PR only under an explicit project policy, with ambiguous work going through the pipeline.
+
+Choose an explicit task designation first, then the applicable standing choice, else your own agent.
+In captain.md an optional `## Dispatch` section contains one row per rule in priority order, for example `ship | codex | model-id | high`.
+First matching `ship`, `scout` or `default` wins, with `-` meaning unspecified.
+Supply concrete `--agent`, `--model` and `--effort` values to worker-start.
+If a requested exception conflicts with a hard pin, report it before launch and have the operator amend the pin.
+Each nonempty line under optional `## Brief include` must occur verbatim in every new spec.
+Use `--spec-file` for multiline content.
+Native `--task` reuses the recorded spec, so inspect that task and its route before starting it.
+
+Use `orca orchestration task-create --spec-file FILE --deps '["task_a"]'` for real dependencies.
+On a wake inspect `task-list --run R --ready` and start authorized ready tasks with `worker-start --environment local --task T --worktree SELECTOR --agent A`.
+For authorized promotion use `send --to dispatch:D --subject promote --body-file FILE` with the replacement contract, original base and scratch inventory.
+Keep a shared scout workspace read-only and use a new isolated ship in that case.

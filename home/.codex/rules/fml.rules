@@ -1,0 +1,8 @@
+# The macOS sandbox blocks Orca's local runtime socket. Only allow read queries.
+prefix_rule(pattern=["orca", "status"], decision="allow")
+prefix_rule(pattern=["orca", "skills", "get"], decision="allow")
+prefix_rule(pattern=["orca", "repo", "list"], decision="allow")
+prefix_rule(pattern=["orca", "orchestration", [
+    "run-current", "run-show", "run-list", "task-list", "worker-list",
+    "worker-show", "worker-read", "gate-list", "dispatch-show",
+]], decision="allow")

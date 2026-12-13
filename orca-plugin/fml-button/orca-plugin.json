@@ -1,0 +1,38 @@
+{
+  "manifestVersion": 2,
+  "id": "fml-button",
+  "name": "firstmate-lite supervisor button",
+  "version": "2.0.0",
+  "description": "One status-bar button that starts the firstmate-lite supervisor (fml) in its home workspace.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "main": "buttons.mjs",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "terminal:send"
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "fml.start",
+        "title": "Start firstmate-lite supervisor"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "supervisor",
+        "text": "Supervisor",
+        "icon": "ship",
+        "alignment": "left",
+        "tooltip": "Start the firstmate-lite supervisor in its home workspace",
+        "command": "fml.start"
+      }
+    ]
+  }
+}

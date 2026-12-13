@@ -1,0 +1,129 @@
+# Firstmate -> firstmate-lite mapping
+
+Baseline: Firstmate `bde24c7f` (see `source.json`). Status vocabulary:
+
+- **kept**: the capability survives in firstmate-lite (usually thinner). The lite equivalent is named.
+- **orca**: Orca provides it natively (dispatch, worktrees, receipts, wake-ups, ask/reply, agent launch). Lite relies on the `orchestration` and `orca-cli` skills instead of re-implementing it.
+- **dropped**: deliberately not carried over, with the reason.
+
+`skills/update-lite/scripts/upstream.py` parses the tables below (the first cell's backticked keys; `*` globs and directory prefixes allowed, longest key wins; `AGENTS.md#N` keys are sections). Keep the first column exact. A path that matches no row is reported UNMAPPED, so add a row when upstream grows something new. `tests/test_mapping.py` fails if any file in the Firstmate checkout at the baseline is unmapped.
+
+See [PARITY.md](PARITY.md) for per-capability evidence, open decisions and scope limits.
+
+## 1. AGENTS.md sections
+
+| Upstream | Status | firstmate-lite equivalent and reason |
+| --- | --- | --- |
+| `AGENTS.md#0` | kept | `home/AGENTS.md` header: captain address (chat only), worker exception. |
+| `AGENTS.md#1` | kept | `home/AGENTS.md` Hard rules 1-6. Dropped inside it: firstmate-self-repo publication role gate, co-author trailer and tool-preference prose (the captain's global config owns tool choices). |
+| `AGENTS.md#2` | kept | Home layout shrinks to `data/` (private) + `state/` (lock, mode). `config/`, `projects/` clones, `.no-mistakes/` are not needed: Orca holds repos and worktrees. |
+| `AGENTS.md#3` | kept | `fml context` + per-home session lock (`bin/fml`). The multi-component digest, deferred network checks and bootstrap are dropped. |
+| `AGENTS.md#4` | kept | `skills/firstmate-lite/references/dispatch.md` and `bin/fml-guard.py` apply optional concrete profile rules to native worker-start. See PARITY.md for quota and account boundaries. |
+| `AGENTS.md#5` | kept | `skills/firstmate-lite/references/recovery.md`. Durable records over chat memory; reconciliation uses Orca's run/task/worker lists. |
+| `AGENTS.md#6` | kept | Memory section of `home/AGENTS.md` plus `data/captain.md` project list. Project registration uses Orca with `references/dispatch.md`. Persistent deputies need a design decision. |
+| `AGENTS.md#7` | kept | Intake, scout/ship, delivery modes in `home/AGENTS.md`; detail in `references/dispatch.md` and `references/landing.md`. Capacity gates, secondmate routing and spawn flag plumbing are dropped. |
+| `AGENTS.md#8` | kept | Orca wakes on results, questions and escalations. `bin/fml-guard.py` adds silence, backlog, note and review triggers. |
+| `AGENTS.md#9` | kept | "Talking to the captain" block of `home/AGENTS.md`. The long jargon-translation table is condensed to the one rule. |
+| `AGENTS.md#10` | kept | `data/backlog.md`, serialized receipts, keyed holds and dated rechecks via `bin/fml-guard.py`. Native gates block Orca tasks. |
+| `AGENTS.md#11` | kept | `references/dispatch.md` brief contents. `fm-brief.sh` scaffold, Herdr lab variants and DoD libs are dropped; Orca's `--spec-file` carries the brief. |
+| `AGENTS.md#12` | kept | `skills/update-lite`. No fleet/secondmate restart machinery. |
+| `AGENTS.md#13` | dropped | Replaced by command skills' own descriptions (trigger index not needed with ~8 skills). |
+| `AGENTS.md#14` | dropped | Relay (public X loop) is out of scope. |
+| `AGENTS.md#precedence` | kept | Last sentence of `home/AGENTS.md` Commands section. |
+| `AGENTS.md#maintaining` | dropped | Replaced by `docs/MAINTENANCE.md`. |
+| `CLAUDE.md` | kept | `home/CLAUDE.md` (`@AGENTS.md`). |
+
+## 2. Skills (`.agents/skills`, 30 directories)
+
+| Upstream | Status | firstmate-lite equivalent and reason |
+| --- | --- | --- |
+| `.agents/skills/afk` | kept | `skills/afk`: contract in `state/afk.md`; the injection daemon is dropped, Orca wakes the session. |
+| `.agents/skills/agent-skill-trigger-index` | dropped | Index maintenance only; the lite skill set is small. |
+| `.agents/skills/ahoy` | kept | `skills/ahoy`. |
+| `.agents/skills/ask-user-authority` | kept | Folded into `references/landing.md` (worker never answers its own finding; supervisor decides unambiguous ones). |
+| `.agents/skills/away-quiet-supervision` | kept | Folded into `skills/afk` and `skills/quiet` (no daemon, no injection protocol). |
+| `.agents/skills/bearings` | kept | `skills/bearings` (four sections, read-only). Fleet-board build and contribution follow-up are dropped; `lavish` variant reuses `lavish-url`. |
+| `.agents/skills/bootstrap-diagnostics` | dropped | No bootstrap machinery; `install.sh` and `fml` print their own diagnostics. |
+| `.agents/skills/captain-hold-lifecycle` | kept | `bin/fml` hold and answer update the backlog independently of worker teardown. See references/landing.md. |
+| `.agents/skills/diagnostic-reasoning` | kept | One paragraph in `references/dispatch.md` (bug-report briefing). |
+| `.agents/skills/firstmate-calm` | dropped | Calm-mode feasibility experiment; not a supported surface. |
+| `.agents/skills/firstmate-codexapp` | orca | Orca owns visible worker chats and terminals. |
+| `.agents/skills/firstmate-coding-guidelines` | dropped | Governs edits to Firstmate's own tracked repo; lite's own rules are in `docs/MAINTENANCE.md`. |
+| `.agents/skills/firstmate-orca` | orca | The `orchestration` and `orca-cli` skills, version-matched by Orca itself. |
+| `.agents/skills/firstmate-self-repo` | dropped | Publication-role gate for contributing to Firstmate upstream; not applicable. |
+| `.agents/skills/fmx-respond` | dropped | Relay public loop. |
+| `.agents/skills/harness-adapters` | orca | Orca launches, interrupts and resumes agents. Supervisor harness choice is `fml <harness>`. |
+| `.agents/skills/lavish-url` | kept | `skills/lavish-url` (local snapshot builder + `lavish-axi`). No procevent listener. |
+| `.agents/skills/operational-home-layout` | dropped | The lite layout fits in `docs/README.md`. |
+| `.agents/skills/process-event-sources` | orca | `orca automations create` for scheduled and connected events. Local supervisor reminders use the home watcher. |
+| `.agents/skills/project-management` | kept | `skills/firstmate-lite/references/dispatch.md` plus Orca project setup and registration. |
+| `.agents/skills/quiet` | kept | `skills/quiet`. |
+| `.agents/skills/quota-array-dispatch` | dropped | Quota-ranked agent routing; the captain names agents. |
+| `.agents/skills/scout-completion` | kept | Scout/promotion paragraph in `references/dispatch.md`. |
+| `.agents/skills/secondmate-provisioning` | dropped | Single supervisor by design. |
+| `.agents/skills/session-start-recovery` | kept | `references/recovery.md` plus `fml context`. |
+| `.agents/skills/ship-landing` | kept | `bin/fml` verify and `bin/fml-guard.py` guard landing orders. See references/landing.md. |
+| `.agents/skills/stow` | kept | `skills/stow` (memory routing, tiers a/p, open-work filing). Startup-memory budget enforcement and cascade guards are dropped. |
+| `.agents/skills/stuck-crewmate-recovery` | kept | `references/recovery.md` (lost/exited workers via `worker-show`, `send`). |
+| `.agents/skills/updatefirstmate` | kept | `skills/update-lite` (self-update of this install + upstream port review). |
+| `.agents/skills/validation-supervision` | kept | Folded into `references/landing.md` (validation lives in the worker's no-mistakes run; no duplicate review). |
+| `skills/stow` | kept | Public installer-facing stow = `skills/stow`. |
+
+## 3. Scripts, docs, hooks, tests
+
+| Upstream | Status | firstmate-lite equivalent and reason |
+| --- | --- | --- |
+| `bin/fm-session-start.sh`, `bin/fm-session-lock-lib.sh`, `bin/fm-lock*`, `bin/fm-lease*`, `bin/fm-primary-*` | kept | `bin/fml` (`context`, one session lock per home). Survives because Orca has no supervisor-session mutex. `fml context` prints a `SESSION:` line (holds the lock / READ-ONLY); the PreToolUse guard (`fml hook pretool`) refuses dispatch, steering, landing and cleanup commands in any session whose process tree does not hold the lock. |
+| `bin/fm-inbox.sh` | kept | `bin/fml` inbox note, list, reply and receipts. |
+| `bin/fm-mail*` | dropped | No connected mail source. |
+| `bin/fm-dispatch-resolve.sh`, `bin/fm-promote.sh` | kept | `skills/firstmate-lite/references/dispatch.md` and `bin/fml-guard.py` with native worker-start and send. |
+| `bin/fm-spawn.sh`, `bin/fm-brief*`, `bin/fm-harness.sh`, `bin/fm-send.sh`, `bin/fm-control*`, `bin/fm-peek.sh`, `bin/fm-branch-*`, `bin/fm-task-inbox-lib.sh`, `bin/fm-pending-reply-lib.sh`, `bin/fm-park.sh` | orca | `orchestration worker-start/send/reply/worker-read`. |
+| `bin/fm-backend*`, `bin/backends/*`, `bin/fm-tmux-lib.sh`, `bin/fm-herdr*`, `bin/fm-hc-*`, `bin/fm-t3*`, `bin/fm-cortex*`, `bin/fm-rex*`, `bin/fm-osc7501.sh` | dropped | Orca is the only execution backend. |
+| `bin/fm-watch*`, `bin/fm-wake-*`, `bin/fm-supervis*`, `bin/fm-turnend-*`, `bin/fm-claude-stop-autoarm.sh`, `bin/fm-codex-stop-park.sh`, `bin/fm-busy-*`, `bin/fm-classify-lib.sh`, `bin/fm-check-*`, `bin/fm-extension*`, `bin/fm-procevent*`, `bin/fm-agy-rewake.sh`, `bin/fm-timing-lib.sh`, `bin/fm-timeout-lib.sh`, `bin/fm-lane-vitals-lib.sh`, `bin/fm-supervisor-target-lib.sh` | orca | Native result, question and escalation wakes. The lite home watcher covers additional triggers listed in PARITY.md. |
+| `bin/fm-warm-compact-lib.sh` | kept | Idle-gated warm compaction never fired for an Orca primary (no target discovery, no busy state). Lite uses native auto-compaction at 200k via `bin/fml` and `home/.claude/settings.json`: Claude env `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the home `settings.json` and exported by `fml`; Codex `-c model_auto_compact_token_limit=200000` added by `fml codex`. Override with `FML_COMPACT_TOKENS`. |
+| `bin/fm-wedge*` | kept | `bin/fml-guard.py` watch checks current and recorded open runs, follows worker-list cursors and alerts on elapsed silence. See PARITY.md for other triggers. |
+| `bin/fm-pr-*`, `bin/fm-merge-*`, `bin/fm-teardown.sh`, `bin/fm-landed-lib.sh`, `bin/fm-push-transition-lib.sh`, `bin/fm-ff-lib.sh`, `bin/fm-review-*`, `bin/fm-forge-detect.sh`, `bin/fm-git-*`, `bin/fm-external-review-lib.sh`, `bin/fm-ci-budget-warn.sh`, `bin/fm-gate-refuse-lib.sh`, `bin/fm-tangle-lib.sh` | kept | `bin/fml` verify checks GitHub identity, head and checks or clean local fast-forward readiness. The worker executes the pinned action. See references/landing.md. |
+| `bin/fm-tasks-axi*`, `bin/fm-captain-hold.sh`, `bin/fm-decision-hold.sh`, `bin/fm-backlog-transition-lib.sh`, `bin/fm-hold-reason-lib.sh`, `bin/fm-transition-lib.sh`, `bin/fm-record-*`, `bin/fm-marker-lib.sh`, `bin/fm-line-cap-lib.sh`, `bin/fm-ask-freshness.sh` | kept | `bin/fml-guard.py` writes serialized backlog receipts and dated holds. Semantic freshness and completion review remain supervisor judgments. |
+| `bin/fm-progress-sweep.sh` | kept | `bin/fml-guard.py` alerts on unowned keyed items and ready Orca tasks. |
+| `bin/fm-crew-state.sh`, `bin/fm-fleet-*`, `bin/fm-capacity.sh`, `bin/fm-project-*`, `bin/fm-inactive-reconcile.sh`, `bin/fm-home-summary-refresh.sh`, `bin/fm-bearings-snapshot.sh` | orca | `orca orchestration run-show --id R` and task-list, worker-list, gate-list. No cross-home ledger or machine-wide cap. |
+| `bin/fm-afk-*`, `bin/fm-supervise-daemon.sh`, `bin/fm-operational-input.sh` | kept | `skills/afk` contract file; daemon, injection prefix and busy-guard dropped. |
+| `bin/fm-bearings-board.sh`, `bin/fm-contributions*` | dropped | Fleet board and upstream-contribution follow-up; `/bearings lavish` can render a plain page. |
+| `bin/fm-lavish-url*`, `bin/fm-procevent-lavish.sh` | kept | `skills/lavish-url/scripts/*` (HTML builder derived from `fm-lavish-url.py`, MIT). |
+| `bin/fm-update.sh`, `bin/fm-tool-update-check.sh` | kept | `skills/update-lite` + `install.sh`. |
+| `bin/fm-stow-*`, `bin/fm-startup-memory-budget*`, `bin/fm-startup-growth-check.sh` | dropped | Stow guards and byte-budget enforcement; the lite size budget is a test (`tests/test_core_size.py`). |
+| `bin/fm-quota*`, `bin/fm-*-quota*`, `bin/fm-account-*`, `bin/fm-claude-account*`, `bin/fm-worker-account-lib.sh`, `bin/fm-pipeline-spend.sh`, `bin/fm-usage-warner.sh`, `bin/fm-credential-*`, `bin/fm-vendor-auth-probe.sh`, `bin/fm-approval-failover.sh` | dropped | Quota-ranked routing and account pins; the captain names agents, Orca authenticates them. |
+| `bin/fm-secondmate-*`, `bin/fm-remote-*`, `bin/fm-backlog-handoff.sh`, `bin/fm-backlog-receive.sh`, `bin/fm-home-seed.sh`, `bin/fm-config-*`, `bin/fm-lab-home.sh`, `bin/fm-live-lab.sh`, `bin/fm-parent-channel-lib.sh`, `bin/fm-primary-scope-lib.sh`, `bin/fm-host-mirror.sh`, `bin/fm-on.sh`, `bin/fm-role*`, `bin/fm-ensure-agents-md.sh` | dropped | Secondmates, remote homes and Firstmate-repo role gates. |
+| `bin/fm-x-*`, `bin/fm-public-followup*`, `bin/fm_voice*`, `bin/fm-voice-*` | dropped | Relay and voice relay. |
+| `bin/fm-bootstrap.sh`, `bin/fm-install-*`, `bin/fm-startup-network.sh`, `bin/fm-sessionstart-*`, `bin/fm-env-lib.sh`, `bin/fm-lint*`, `bin/fm-test-*`, `bin/fm-hc-ci-cleanup.sh`, `bin/fm-herdr-*`, `bin/fm-jev-*`, `bin/fm-doc-audience-check.sh` | dropped | Environment bootstrap, CI and lab tooling for Firstmate itself. |
+| `bin/fm-arm-*`, `bin/fm-cd-*`, `bin/fm-guard.sh`, `bin/fm-subagent-*`, `bin/fm-hook-host-lib.sh`, `bin/fm-claude-trust.sh`, `bin/fm-kimi-*`, `bin/fm-agy-trust.sh` | dropped | Original hook plumbing. The lite guard and installed hooks are mapped below. |
+| `bin/fm-dod-lib.sh`, `bin/fm-brief-heading-lib.sh`, `bin/fm-doc-*` | dropped | Brief scaffold libraries (Orca `--spec-file` replaces them). |
+| `bin/fm-*-lib.sh`, `bin/fm-*-process-lib.sh`, `bin/fm-agent-process-lib.sh`, `bin/fm-procinfo.py`, `bin/fm-*-harness*`, `bin/fm-*-exec.sh`, `bin/fm-*-config.sh`, `bin/fm-*-hook.sh`, `bin/fm-*-mod.sh`, `bin/fm-*-plugin.sh`, `bin/fm-cursor-*`, `bin/fm-gemini-*`, `bin/fm-polytoken-*`, `bin/fm-omp-*`, `bin/fm-hermes-*`, `bin/fm-abacusai-*`, `bin/fm-devin-*`, `bin/fm-composer-lib.sh`, `bin/fm-exclude-tools-lib.sh` | dropped | Per-harness adapter libraries; Orca launches agents. |
+| `bin/fm-trace-context-lib.sh`, `bin/fm-*-lib.py`, `bin/fm-t3-*`, `bin/fm-t3code-*`, `bin/fm-path-lib.sh`, `bin/fm-project-origin-lib.sh`, `bin/fm-nm-run-lib.sh`, `bin/fm-merge-outcome-lib.sh`, `bin/fm-merge-authority-lib.sh`, `bin/fm-lint-workflows.sh`, `bin/fm-mail-check.sh` | dropped | Internal helpers of dropped components. |
+| `bin/fm-commandcode-mod.ts` | dropped | Adapter for a different harness. |
+| `.claude/settings.json`, `.codex/hooks.json` | kept | `home/.claude/settings.json` and `home/.codex/hooks.json` (installed into the home): SessionStart, PreToolUse, PostToolUse, UserPromptSubmit and Stop hooks that all call `fml hook <event>` (`bin/fml-guard.py`). Same contract as Firstmate's: payload JSON on stdin, deny is exit 2 plus the reason on stderr and empty stdout, malformed payload fails open. Codex 0.177.3 fired all five events after folder and hook trust. Its Bash and apply_patch payloads use `tool_input.command`, and Bash returns a string in `tool_response`. |
+| `bin/fm-cd-pretool-check.sh`, `bin/fm-arm-pretool-check.sh`, `bin/fm-git-push-guard.sh`, `bin/fm-guard.sh`, `bin/fm-subagent-pretool-check.sh`, `bin/fm-stow-guard.sh` | kept | `bin/fml-guard.py` `hook pretool`: the supervisor's deny rules (project edits, state-changing git/gh, publish, lockless dispatch, unlanded teardown, landing without the captain's naming word). One script instead of six; arm/subagent checks are dropped with the Firstmate watcher. |
+| `docs/supervision-protocols/*` | orca | Per-harness wait protocols are replaced by "end the turn; Orca wakes you". |
+| `docs/configuration.md` | kept | Home layout and per-file schemas condensed into `docs/README.md` and `home/data.example/`. |
+| `tests/*` | dropped | Firstmate's own suite; lite has `tests/run.sh`. |
+
+## 4. Not mapped on purpose
+
+Firstmate `docs/*` other than the two entries above, `README.md`, `VISION.md`, `CONTRIBUTING.md`, `.github/`, `.no-mistakes.yaml` describe Firstmate itself; they are outside the watched paths in `source.json`.
+
+## 5. Deterministic guarantees: enforced by / remaining judgment
+
+The captain's rule: a step that must always happen is enforced by code, never by the model remembering. "Enforced by" names the mechanism; Firstmate's equivalent is in the last column. Harness column: C = Claude hooks (live-tested), X = Codex with trusted project hooks and `--no-daemon` ([live coverage](TESTS.md#live-codex-verification)), A = agy/Gemini (no project hooks: only the launcher-level guarantees hold; verify when quota returns).
+
+| Guarantee | Enforced by (code) | Remaining judgment | Firstmate original |
+| --- | --- | --- | --- |
+| Stall wake for a live but silent worker; survives restart | `fml` starts the home watcher at launch (all harnesses); Stop/SessionStart hooks restart a dead one (C, X). C tested across `kill -9` + relaunch. X received stall and completion messages both idle and busy. | What to do on the wake (declared long wait vs steer). | `fm-watch*`, `fm-claude-stop-autoarm.sh` (arm watcher on Stop) |
+| Context loaded at session start | SessionStart hook runs `fml context --hook` (C, X). X reads projects and linked skill references under workspace-write. `home/.codex/rules/fml.rules` allows standalone read-only Orca queries. | A: AGENTS.md says to run `fml context` once; unenforceable without hooks. | `fm-sessionstart-run.sh` |
+| One supervisor per home; lockless or second session is read-only | `fml` lock (exit 75) + PreToolUse refuses `orca orchestration worker-start/send/reply/worker-stop/...`, `orca worktree rm`, terminal create/send unless the lock-holder is an ancestor process (C, X). Plain Claude and Codex were blocked live. X uses the launch lock record for the Seatbelt context display only. The hook checks ancestry independently. | A: text only. | `fm-session-lock-lib.sh`, `fm-lock*` |
+| Supervisor never edits a project or its own contract | PreToolUse denies Edit/Write/MultiEdit/NotebookEdit/apply_patch outside `data/`, `state/` and temp, and shell writes (`sed -i`, redirects, `rm`/`cp`/`mv`...) into project clones or the home contract. The only exception is the captain's own `fml allow-edit <path>` (`!` prefix); the supervisor cannot run it. Live C Edit and X apply_patch on AGENTS.md refused. X also blocked a shell append to a listed project. | Whether to offer a worker; reads are unrestricted. | `fm-cd-pretool-check.sh`, `.claude/settings.json` deny rules |
+| No state-changing git/gh or publish by the supervisor | PreToolUse denies `git commit/push/merge/rebase/reset/checkout/...`, `gh pr merge/create/...`, `npm publish`; read forms (`status`, `log`, `branch --list`, `worktree list`) pass; `git pull --ff-only` only on the lite checkout (`/update-lite`). X blocked branch creation live. | Whether the captain's request is a merge approval. | `fm-git-push-guard.sh`, `fm-guard.sh` |
+| Landing requires authority and current evidence | `fml hook pretool` checks a structured Land order, recent named approval or exact project waiver, and `fml verify ready`. | Worker must recheck immediately before acting. The hook is local to the supervisor. | fm-merge-local.sh, fm-pr-merge.sh |
+| Dispatches are recorded in the backlog | PostToolUse writes `[dispatch] auto-recorded ...` into `data/backlog.md` Open work on every `worker-start` (C, X). Verified with two real X dispatches. | Filling in project, mode, outcome and moving to Done. | AGENTS.md "record the item" (manual) |
+| Never discard unlanded work | PreToolUse allows `orca worktree rm` only for an explicit `path:` selector whose tree is clean and whose HEAD is already in main/master; `--force` anywhere is refused. | A worker doing the removal is outside the hook; the brief and `landing.md` say the same. | `fm-guard.sh`, cleanup checks in AGENTS.md |
+| Never end blind | Not needed: Orca wakes the supervisor on results/asks/failures and the watcher covers silence; there is no armed-watch invariant to check at turn end. | Replying to wakes. | `fm-turnend-guard.sh` (Stop hook) |
+| Worker brief | At creation the hook checks configured Brief include lines and declared ship projects, modes and no-address rule. | Meaning, pre-existing tasks, overrides and bespoke rules need review. | fm-brief* |
+| Worker answers never reach the captain raw; outcome-first reporting | Not enforceable. | Talking-to-the-captain block. | AGENTS.md rules |
