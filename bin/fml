@@ -2,6 +2,9 @@
 # fml - firstmate-lite supervisor, private context and home lock.
 #   fml [claude|codex|agy|gemini] [--force] [--dry-run] [-- harness args...]
 #   fml context [--hook]       print captain prefs, held decisions, open work, mode (--hook claims a free lock first)
+#   fml status                 read-only Run coverage and supervision mode
+#   fml cli                    selected Orca executable (one path)
+#   fml cleanup --check TASK   read-only delivery candidate, never removes a workspace
 #   fml lock status|release    inspect or clear the per-home session lock
 #   fml inbox note TEXT | list | reply [--] ID [--] TEXT... | reply ID - (stdin) | receipts
 #   fml hold ID TEXT [--until YYYY-MM-DD] | answer ID TEXT [--release]
@@ -28,27 +31,8 @@ else
 fi
 STATE="$HOME_DIR/state"
 DATA="$HOME_DIR/data"
-LOCK="$STATE/session.lock"
 
 die() { printf 'fml: %s\n' "$*" >&2; exit "${CODE:-1}"; }
-
-lock_pid() { [ -f "$LOCK" ] && [ ! -L "$LOCK" ] && awk '$1 ~ /^[1-9][0-9]*$/ {print $1} {exit}' "$LOCK"; }
-pid_alive() {
-  [ -n "${1:-}" ] || return 1
-  kill -0 "$1" 2>/dev/null || { [ "${CODEX_SANDBOX:-}" = seatbelt ] && guard owner-alive; }
-}
-
-cmd_lock() {
-  case "${1:-status}" in
-    status)
-      if [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]; then echo "unlocked"; exit 0; fi
-      p=$(lock_pid)
-      if [ -z "$p" ]; then echo "invalid session lock record in $LOCK; run fml lock release after confirming no supervisor is running"; exit 1; fi
-      if pid_alive "$p"; then echo "locked: $(cat "$LOCK")"; else echo "unlocked (released: pid ${p:-?} is gone)"; fi ;;
-    release) rm -f "$LOCK"; echo "released" ;;
-    *) die "usage: fml lock status|release" ;;
-  esac
-}
 
 hash_of() { { shasum -a 256 "$1" 2>/dev/null || sha256sum "$1"; } | awk '{print $1}'; }
 
@@ -104,20 +88,9 @@ section() { # print a "## heading" block of a file, without its trailing blank l
   awk -v h="$2" '/^## /{p=($0==h)} p' "$1" 2>/dev/null
 }
 
-session_line() {
-  why="no verified supervisor lock"
-  if [ "${1:-}" = --hook ] && ! guard holds-lock; then
-    why=$(guard session-start) || why="no verified supervisor lock: acquisition failed"
-  fi
-  if guard holds-lock; then echo "--- SESSION: holds the supervisor lock (pid $(lock_pid))"; return; fi
-  if pid_alive "$(lock_pid)"; then who="another supervisor (pid $(lock_pid)) holds the lock for this home"
-  else who="${why:-no verified supervisor lock}"; fi
-  echo "--- SESSION: READ-ONLY ($who). No dispatch, steering, landing or cleanup here. Answer from records only. Use the holder or start a fresh session in the home with trusted hooks."
-}
-
 cmd_context() {
   echo "=== FML CONTEXT (home: $HOME_DIR) ==="
-  session_line "$@"
+  guard session-line "$@" || die "cannot verify session"
   if [ -f "$DATA/captain.md" ]; then echo "--- data/captain.md"; head -c 14000 "$DATA/captain.md"
     if [ "$(wc -c < "$DATA/captain.md")" -gt 14000 ]; then # never lose the project table to truncation
       echo; echo "[captain.md truncated at 14000 bytes; open the file for the rest. Projects table:]"; section "$DATA/captain.md" "## Projects"
@@ -170,18 +143,24 @@ launch() {
   [ "$harness" = claude ] && export CLAUDE_CODE_AUTO_COMPACT_WINDOW="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-${FML_COMPACT_TOKENS:-200000}}"
   if [ "$dry" = 1 ]; then echo "cd $HOME_DIR && exec $cmd $*"; exit 0; fi
   command -v "$cmd" >/dev/null 2>&1 || CODE=127 die "harness command not found: $cmd"
-  refresh_contract
-  [ "$harness" = claude ] && sync_read_access
   command -v python3 >/dev/null 2>&1 || CODE=127 die "python3 is required to take the session lock"
-  guard acquire "$$" "$harness" "$force" >/dev/null || exit $?
+  guard acquire "$$" "$harness" "$force" "$@" >/dev/null || exit $?
   cd "$HOME_DIR" || die "cannot enter $HOME_DIR"
-  FML_SUP_PID=$$ guard ensure >/dev/null 2>&1 || true # stall watcher: needs no help from the model
+  (
+    python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' || exit 1
+    guard holds-lock || exit 75
+    refresh_contract
+    if [ "$harness" = claude ]; then sync_read_access; fi
+  ) 9< "$HOME_DIR" || die "cannot refresh managed settings"
+  if ORCA_CLI_COMMAND=$(guard cli); then export ORCA_CLI_COMMAND
+  else export ORCA_CLI_COMMAND=/dev/null; fi
+  guard ensure || die "cannot verify watcher startup"
   exec "$cmd" "$@" # exec keeps this PID, so the lock names the live session
 }
 
 case "${1:-}" in
   context) shift; cmd_context "$@" ;;
-  lock) shift; cmd_lock "$@" ;;
+  lock|status|cli) guard "$@" ;;
   home) echo "$HOME_DIR" ;;
   hook)
     if [ "${3:-}" = --agy ]; then
@@ -194,9 +173,9 @@ case "${1:-}" in
       fi
     fi
     guard "$@" ;;
-  hold|answer|inbox|verify|ensure|watch) guard "$@" ;;
+  hold|answer|inbox|verify|ensure|watch|cleanup) guard "$@" ;;
   allow-edit) shift; case "$#:${1:-}" in 1:/*) ;; *) die "usage: fml allow-edit <absolute path>" ;; esac
     mkdir -p "$HOME_DIR" && echo "$1" >> "$HOME_DIR/.fml-exceptions" && echo "supervisor may edit $1 (listed in $HOME_DIR/.fml-exceptions)" ;;
-  -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) launch "$@" ;;
 esac

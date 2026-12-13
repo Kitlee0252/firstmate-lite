@@ -276,6 +276,20 @@ class Install(unittest.TestCase):
             self.assertFalse((self.h / d / "config.toml").exists())
         self.assertFalse((self.fmhome / ".codex/config.toml").exists())
 
+    def test_untracked_previous_managed_files_keep_read_grants_only(self):
+        old = (ROOT / "home/.claude/settings.json").read_text()
+        settings = self.fmhome / ".claude/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(old)
+        rules = self.fmhome / ".codex/rules/fml.rules"
+        rules.parent.mkdir(parents=True)
+        current = (ROOT / "home/.codex/rules/fml.rules").read_text()
+        rules.write_text("# The macOS sandbox blocks Orca's local runtime socket. Only allow read queries.\n"
+                         + current[current.index("prefix_rule"):])
+        self.assertEqual(self.inst().returncode, 0)
+        self.assertEqual(json.loads(settings.read_text())["permissions"], json.loads(old)["permissions"])
+        self.assertEqual(rules.read_text(), current)
+
     def test_previous_settings_and_codex_hooks_copies_are_upgraded(self):
         userprompt_block = (
             '    "UserPromptSubmit": [\n'

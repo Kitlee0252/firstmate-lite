@@ -32,7 +32,40 @@ The worker must recheck unchanged refs and clean base immediately, fast-forward 
 On return run `fml verify landed DIR BASE BRANCH SHA [URL]` before recording completion.
 A successful send proves delivery of instructions only.
 
-**Cleanup** only when everything is recoverable (committed and pushed/landed), nothing is uncommitted, review no longer needs the workspace, and open issues have an owner. Scout scratch can go once its report exists. Never force: a hook refuses `--force` and any worktree removal whose tree is dirty or whose HEAD is not in local `main`/`master`, reachable from a non-`no-mistakes` remote-tracking ref, or equal to / contained in a merged `origin` PR head (failing closed on lookup errors). To discard unlanded work, have the captain remove the worktree in a normal terminal.
+## Retention and release
+
+Keep all worktrees, including clean candidates.
+Do not request removal by a worker, bulk cleanup, a shell command or a Git fallback.
+Without a tested atomic reservation, even two fresh inspections cannot prevent a concurrent takeover.
+Never force or waive a hook failure.
+Any operator cleanup requires separate explicit authorization, isolation from concurrent changes, full host inventory, verified branch preservation and verified archive hooks.
+On timeout or unknown result preserve evidence and reconcile directory, registration, branch and ownership before any further action.
+
+Before releasing a settled worker, verify its exact dispatch, outstanding decisions and durable evidence.
+For a scout inspect the task-only handoff without granting access to the home.
+Reject escapes, symlinks, missing references and sensitive material without consent.
+Check readability, sizes and SHA-256 against the complete manifest, copy approved regular files into a new `data/reports/TASK/` directory and verify the copies.
+Cite the durable report, preserving older report locations and all originals on uncertainty.
+Record an owner for every pending decision and confirm no scratch evidence is still needed.
+Use the version-matched worker teardown guide for `worker-release` only if still needed.
+A settled worker may still be running.
+A pending, retained, unknown or failed release never establishes destruction.
+Do not repeat a confirmed release or blindly retry.
+
+### Optional delivery check
+
+Run `fml cleanup --check TASK` only for a dedicated local checkout with these existing records.
+Missing evidence means retain, never reconstruct the authorized base from the current PR.
+
+- Keep the original `state/briefs/TASK.md` with first line `ship` or `scout`, registered absolute project path, `Base: BRANCH`, `Delivery: MODE` and for GitHub `Forge: OWNER/REPO` on distinct lines.
+- Keep one backlog row keyed by dispatch with `owner: RUN / TASK / DISPATCH.` and end it with ` cleanup=` followed by a one-line JSON object.
+  Record `host` (local), `dedicated` (true), original Orca `repoId`, `instance`, canonical `path`, `branch`, reviewed `head` and numeric `pr` when applicable.
+  For a scout add `archived` (true after verification), `pendingOwners` (list) and `files` (flat filename to [bytes, SHA-256], including report.md naming each attachment).
+- The check requires a clean checkout, original identity, confirmed release and landing on the contracted base.
+  Local-only uses the actual local branch.
+  GitHub uses the live target SHA and, for PRs, the exact merged head and merge commit ancestry.
+  Missing local objects require an authorized worker to refresh them.
+  The result covers delivery only and always defers removal.
 
 **Tell the captain** outcomes with full `https://` PR URLs copied from the forge output, then what you need from them.
 

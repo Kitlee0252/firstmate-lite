@@ -1,4 +1,5 @@
-# The macOS sandbox blocks Orca's local runtime socket. Only allow read queries.
+# Static read grants only. Keep dynamic paths subject to normal approvals.
+# PreToolUse also rejects bare orca in an external Linux terminal.
 prefix_rule(pattern=["orca", "status"], decision="allow")
 prefix_rule(pattern=["orca", "skills", "get"], decision="allow")
 prefix_rule(pattern=["orca", "repo", "list"], decision="allow")

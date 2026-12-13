@@ -7,6 +7,19 @@
 - **Trust or permission dialogs** in a worker are the captain's to answer; report, do not accept for them.
 - **Identity doubts** (which run, which repo, which remote) stay read-only until verified.
 
+## Supervision mode
+
+Read the `supervision=` line from `fml context` on restart, before dispatch and when uncertain.
+`fml status` is the operator's manual read-only Run summary for external or degraded mode; it needs an approval, so run it only when the captain asks.
+Only `supervision=managed` supports ending a turn in expectation of native wakes.
+In external or degraded mode, require explicit authorization for manual supervision, tell the captain the next interaction must advance the work, and suspend unattended and away supervision.
+A lost connection, missing activity or partial result proves neither exit nor absence.
+Keep resources and reconcile the recorded Runs before considering another dispatch.
+Do not consume mail to probe health.
+For a stall check the specific worker with `worker-show` and stay silent for verified activity or a declared wait.
+Stop never releases the supervisor lock.
+If the lock is legacy or unverifiable, remain read-only until the owner exits or the operator confirms it is safe to release.
+
 ## Local wakes
 
 Check `fml inbox list` for a note, then `fml inbox reply ID TEXT` once handled.

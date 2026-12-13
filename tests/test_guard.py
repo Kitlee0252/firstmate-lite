@@ -3,6 +3,9 @@ import json
 import os
 import subprocess
 import tempfile
+import sys
+import concurrent.futures
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -25,6 +28,7 @@ class GuardBase(unittest.TestCase):
         )
         (self.home / "data" / "backlog.md").write_text("# Backlog\n\n## Held for captain\n\n## Open work\n\n## Done\n")
         self.env = clean_env(FML_HOME=self.home, HOME=t, TMPDIR=t / "scratch")
+        self.env["ORCA_TERMINAL_HANDLE"] = "term_test"
         self.sleeper = subprocess.Popen(["sleep", "120"])
 
     def tearDown(self):
@@ -33,7 +37,11 @@ class GuardBase(unittest.TestCase):
         self.tmp.cleanup()
 
     def lock(self, pid):
-        (self.home / "state" / "session.lock").write_text(f"{pid} claude 1\n")
+        if pid == os.getpid():
+            subprocess.run([sys.executable, "-I", FML.parent / "fml-guard.py", "acquire",
+                            str(pid), "claude", "1"], env=self.env, check=True, capture_output=True)
+        else:
+            (self.home / "state" / "session.lock").write_text(f"{pid} claude 1\n")
 
     def hook(self, event, payload, env=None):
         return subprocess.run([str(FML), "hook", event], input=json.dumps(payload), env=env or self.env,
@@ -185,138 +193,6 @@ class Pretool(GuardBase):
         self.allowed(self.bash("orca orchestration send --to dispatch:ctx_1 --body hi"))
         self.denied(self.bash("orca orchestration worker-stop --dispatch ctx_1 --force"), "never force")
         self.denied(self.bash("orca terminal send --terminal t --text hi"), "another terminal")
-
-    def test_worktree_removal_needs_a_clean_landed_tree(self):
-        self.lock(os.getpid())
-
-        def git(*a, cwd):
-            subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True,
-                           env=clean_env(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
-        repo = self.t / "repo"
-        repo.mkdir()
-        git("init", "-q", "-b", "main", cwd=repo)
-        (repo / "a").write_text("1")
-        git("add", "a", cwd=repo)
-        git("commit", "-qm", "one", cwd=repo)
-        wt = self.t / "wt"
-        git("worktree", "add", "-q", "-b", "feat", str(wt), cwd=repo)
-        rm = f"orca worktree rm --worktree path:{wt}"
-        self.allowed(self.bash(rm))  # clean, head already in main
-        (wt / "new").write_text("x")
-        self.denied(self.bash(rm), "uncommitted")
-        git("add", "new", cwd=wt)
-        git("commit", "-qm", "two", cwd=wt)
-        self.denied(self.bash(rm), "unlanded")
-        self.denied(self.bash("orca worktree rm --worktree current"), "explicit")
-        self.denied(self.bash(rm + " --force"), "never force")
-        git("merge", "-q", "--ff-only", "feat", cwd=repo)
-        self.allowed(self.bash(rm))
-
-    def test_worktree_removal_accepts_non_mirror_remote_and_squash_merged_pr(self):
-        self.lock(os.getpid())
-        git_env = clean_env(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
-                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
-
-        def git(*a, cwd):
-            return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True, env=git_env).stdout.strip()
-
-        repo = self.t / "repo_sq"
-        repo.mkdir()
-        git("init", "-q", "-b", "main", cwd=repo)
-        (repo / "a").write_text("1\n")
-        git("add", "a", cwd=repo)
-        git("commit", "-qm", "base", cwd=repo)
-
-        # Fake remotes: a local no-mistakes mirror and a real fork remote
-        mirror = self.t / "mirror.git"
-        git("init", "-q", "--bare", str(mirror), cwd=self.t)
-        fork = self.t / "fork.git"
-        git("init", "-q", "--bare", str(fork), cwd=self.t)
-        git("remote", "add", "no-mistakes", str(mirror), cwd=repo)
-        git("remote", "add", "fork", str(fork), cwd=repo)
-        git("remote", "add", "origin", "https://github.com/demo/repo.git", cwd=repo)
-
-        wt = self.t / "wt_sq"
-        git("worktree", "add", "-q", "-b", "feat/squash", str(wt), cwd=repo)
-        (wt / "b").write_text("feature\n")
-        git("add", "b", cwd=wt)
-        git("commit", "-qm", "feature commit", cwd=wt)
-        head_sha = git("rev-parse", "HEAD", cwd=wt)
-
-        # Squash-merge the change onto local main so HEAD is NOT an ancestor of main
-        (repo / "b").write_text("feature\n")
-        git("add", "b", cwd=repo)
-        git("commit", "-qm", "squash feature (#2)", cwd=repo)
-
-        rm = f"orca worktree rm --worktree path:{wt}"
-
-        # Pushed only to the local no-mistakes mirror does NOT count as landed
-        git("push", "-q", "no-mistakes", "feat/squash", cwd=wt)
-        stub_dir = self.t / "gh_bin"
-        stub_dir.mkdir()
-        gh_args = self.t / "gh.args"
-        gh = stub_dir / "gh"
-        gh.write_text('#!/bin/sh\n'
-                      'printf "%s\\n" "$*" > "$GH_ARGS"\n'
-                      'if [ "$GH_FAIL" = "1" ]; then echo "api error" >&2; exit 1; fi\n'
-                      'if [ "$GH_BAD_JSON" = "1" ]; then echo "not-json"; exit 0; fi\n'
-                      'printf "%s\\n" "$GH_OUT"\n')
-        gh.chmod(0o755)
-        self.env["PATH"] = f"{stub_dir}:{self.env['PATH']}"
-        self.env["GH_ARGS"] = str(gh_args)
-
-        # Unpushed with no merged PR -> refused, deny text names only real ways forward
-        self.env.update(GH_FAIL="0", GH_BAD_JSON="0", GH_OUT="[]")
-        p = self.bash(rm)
-        self.denied(p, "unlanded")
-        self.assertNotIn("captain's word", p.stderr)
-
-        # gh lookup error and malformed JSON -> fail closed
-        self.env.update(GH_FAIL="1", GH_BAD_JSON="0", GH_OUT="")
-        self.denied(self.bash(rm), "unlanded")
-        self.env.update(GH_FAIL="0", GH_BAD_JSON="1", GH_OUT="")
-        self.denied(self.bash(rm), "unlanded")
-
-        # Squash-merged PR on origin matching exact HEAD -> allowed when clean
-        self.env.update(GH_FAIL="0", GH_BAD_JSON="0", GH_OUT=json.dumps([{"headRefOid": head_sha}]))
-        self.allowed(self.bash(rm))
-        called = gh_args.read_text()
-        self.assertIn("pr list", called)
-        self.assertIn("demo/repo", called)
-        self.assertIn("--state merged", called)
-        self.assertIn("--head feat/squash", called)
-
-        # SSH origin URL is also accepted
-        git("remote", "set-url", "origin", "git@github.com:demo/repo.git", cwd=repo)
-        self.allowed(self.bash(rm))
-
-        # Dirty worktree is still refused even when PR is merged
-        (wt / "dirty").write_text("untracked\n")
-        self.denied(self.bash(rm), "uncommitted")
-        (wt / "dirty").unlink()
-
-        # Merged PR whose headRefOid is a descendant of local HEAD -> allowed
-        (wt / "c").write_text("followup\n")
-        git("add", "c", cwd=wt)
-        git("commit", "-qm", "followup", cwd=wt)
-        later_sha = git("rev-parse", "HEAD", cwd=wt)
-        # Local worktree has an extra unlanded commit after the merged PR head -> refused
-        self.denied(self.bash(rm), "unlanded")
-        # Reset worktree back to head_sha while later_sha stays in object DB and is merged PR head -> allowed
-        git("reset", "-q", "--hard", head_sha, cwd=wt)
-        self.env.update(GH_OUT=json.dumps([{"headRefOid": "0" * 40}, {"headRefOid": later_sha}]))
-        self.allowed(self.bash(rm))
-
-        # Detached HEAD cannot resolve a branch for PR lookup -> fail closed unless on a non-mirror remote
-        git("checkout", "-q", "--detach", head_sha, cwd=wt)
-        self.denied(self.bash(rm), "unlanded")
-        git("checkout", "-q", "feat/squash", cwd=wt)
-
-        # Pushed to a non-mirror remote (fork) -> allowed even if gh returns no merged PR
-        self.env.update(GH_OUT="[]")
-        self.denied(self.bash(rm), "unlanded")
-        git("push", "-q", "fork", "feat/squash", cwd=wt)
-        self.allowed(self.bash(rm))
 
     def test_malformed_payload_fails_open(self):
         p = subprocess.run([str(FML), "hook", "pretool"], input="not json", env=self.env, capture_output=True, text=True)
@@ -502,6 +378,9 @@ class HomeWatcher(GuardBase):
         orca.write_text(
             '#!/bin/sh\n'
             'case "$1 $2" in\n'
+            '  "status --json") echo \'{"ok":true,"result":{"runtime":{"reachable":true}}}\' ;;\n'
+            '  "terminal show") printf \'{"ok":true,"result":{"terminal":{"handle":"term_sup","tabId":"tab","leafId":"leaf","connected":true,"writable":true,"ptyId":"pty1","worktreePath":"%s","agentIdentity":"claude"}}}\' "$FML_HOME" ;;\n'
+            '  "orchestration task-list") echo \'{"ok":true,"result":{"tasks":[]}}\' ;;\n'
             '  "orchestration run-current") cat "$RUN_FILE" ;;\n'
             '  "orchestration worker-list") cat "$WORKERS_FILE" ;;\n'
             '  "orchestration worker-show") cat "$SHOW_FILE" ;;\n'
@@ -510,9 +389,9 @@ class HomeWatcher(GuardBase):
         )
         orca.chmod(0o755)
         self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}", RUN_FILE=str(self.run_id), WORKERS_FILE=str(self.workers),
-                        SHOW_FILE=str(self.show), CALLS_FILE=str(self.calls), ORCA_TERMINAL_HANDLE="term_sup",
+                        SHOW_FILE=str(self.show), CALLS_FILE=str(self.calls), ORCA_TERMINAL_HANDLE="term_sup", ORCA_PANE_KEY="tab:leaf",
                         FML_WATCH_TICK="0.2", FML_STALL_SECS="60")
-        self.lock(self.sleeper.pid)
+        self.lock(os.getpid())
 
     def tearDown(self):
         try:
@@ -522,7 +401,7 @@ class HomeWatcher(GuardBase):
         super().tearDown()
 
     def ensure(self):
-        return subprocess.run([str(FML), "ensure"], env={**self.env, "FML_SUP_PID": str(self.sleeper.pid)},
+        return subprocess.run([str(FML), "ensure"], env={**self.env, "FML_SUP_PID": str(os.getpid())},
                               capture_output=True, text=True, timeout=20)
 
     def wait_for(self, cond, secs=10):
@@ -537,7 +416,7 @@ class HomeWatcher(GuardBase):
         return self.calls.read_text().splitlines() if self.calls.exists() else []
 
     def test_wakes_on_unowned_due_items_without_exposing_content(self):
-        self.run_id.write_text('{"result":{"runId":null}}')
+        self.run_id.write_text('{"ok":true,"result":{"runId":null}}')
         (self.home / "data/backlog.md").write_text("## Open work\n- [idle] private\n- [later] until=2999-01-01\n## Held for captain\n- [due] until=2000-01-01\n")
         self.ensure()
         self.assertTrue(self.wait_for(lambda: self.wakes(), 2))
@@ -550,7 +429,7 @@ class HomeWatcher(GuardBase):
     def test_changed_review_and_ready_task_wake_without_mail_drain(self):
         script = self.bin / "orca"
         script.write_text(script.read_text().replace('case "$1 $2" in', '''case "$1 $2" in
-  "orchestration task-list") echo '{"result":{"tasks":[{"taskId":"task_ready"}]}}' ;;'''))
+  "orchestration task-list") echo '{"ok":true,"result":{"tasks":[{"taskId":"task_ready"}]}}' ;;'''))
         gh = self.bin / "gh-axi"
         gh.write_text('#!/bin/sh\necho "merged"\n')
         gh.chmod(0o755)
@@ -561,7 +440,7 @@ class HomeWatcher(GuardBase):
         self.assertIn("task_ready", self.wakes()[0])
 
     def test_previously_recorded_run_survives_a_terminal_change(self):
-        self.run_id.write_text('{"result":{"runId":null}}')
+        self.run_id.write_text('{"ok":true,"result":{"runId":null}}')
         (self.home / "data/backlog.md").write_text("## Open work\n- [ctx_abc] owner: run_old / task_a / ctx_abc.\n")
         self.ensure()
         self.assertTrue(self.wait_for(lambda: any("12m" in w for w in self.wakes()), 2))
@@ -581,8 +460,8 @@ class HomeWatcher(GuardBase):
     def test_reused_terminal_activity_before_dispatch_does_not_count(self):
         def observed(start, last):
             self.show.write_text(json.dumps({
-                "result": {"lastActivity": "2m ago",
-                           "dispatch": {"dispatchedAt": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time()-start))},
+                "ok": True, "result": {"dispatchId": "ctx_abc", "lastActivity": "2m ago",
+                           "dispatch": {"id": "ctx_abc", "dispatchedAt": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time()-start))},
                            "projection": {"evidence": {"lastObservedAt": int((time.time()-last)*1000)}}}
             }))
         observed(1, 120)
@@ -596,7 +475,7 @@ class HomeWatcher(GuardBase):
         self.assertTrue(self.wait_for(lambda: self.wakes(), 3))
 
     def test_subminute_wake_gives_the_exact_orca_query(self):
-        self.show.write_text('{"ok":true,"result":{"lastActivity":"42s ago"}}')
+        self.show.write_text('{"ok":true,"result":{"dispatchId":"ctx_abc","lastActivity":"42s ago"}}')
         self.env["FML_STALL_SECS"] = "36"
         self.ensure()
         self.assertTrue(self.wait_for(lambda: self.wakes()))
@@ -604,7 +483,7 @@ class HomeWatcher(GuardBase):
         self.assertIn("orca orchestration worker-show --dispatch", self.wakes()[0])
 
     def test_recently_active_or_settled_workers_are_left_alone(self):
-        self.show.write_text('{"ok":true,"result":{"state":"ready","liveness":"live","lastActivity":"20s ago"}}')
+        self.show.write_text('{"ok":true,"result":{"dispatchId":"ctx_abc","state":"ready","liveness":"live","lastActivity":"20s ago"}}')
         self.ensure()
         time.sleep(1.5)
         self.assertEqual(self.wakes(), [])
@@ -635,21 +514,107 @@ class HomeWatcher(GuardBase):
         self.assertTrue(self.wait_for(lambda: not self._alive(again[0])))
 
     def test_the_backstop_does_nothing_for_a_session_without_the_lock(self):
+        self.lock(self.sleeper.pid)
         p = self.hook("sessionstart", {})
         self.assertEqual(p.returncode, 0)
         self.assertFalse((self.home / "state" / "watch.pid").exists())
 
     def test_launch_starts_the_watcher_with_the_session_pid(self):
         stub = self.t / "stub"
-        stub.write_text('#!/bin/sh\nsleep 3\n')
+        stub.write_text('#!/bin/sh\ncat state/watch.pid\nsleep 3\n')
         stub.chmod(0o755)
         (self.home / "AGENTS.md").write_text("x")
         (self.home / "state" / "session.lock").unlink()
         p = subprocess.run([str(FML), "claude"], env={**self.env, "FML_CLIENT_CMD": str(stub)}, capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
-        wpid, spid = (self.home / "state" / "watch.pid").read_text().split()
+        wpid, spid, *identity = p.stdout.split()
+        self.assertTrue(identity)
         self.assertTrue(self.wait_for(lambda: self._alive(wpid) is False, 8))  # exits once the "session" ended
         self.assertNotEqual(spid, "")
+
+    def test_real_activity_rearms_and_unknown_liveness_never_stalls(self):
+        self.workers.write_text(self.workers.read_text().replace('"live"', '"unverifiable"'))
+        self.ensure()
+        time.sleep(0.7)
+        self.assertNotIn("idle ", "".join(self.wakes()))
+        self.workers.write_text(self.workers.read_text().replace('"unverifiable"', '"live"'))
+        self.assertTrue(self.wait_for(lambda: "idle " in "".join(self.wakes())))
+        healthy = self.show.read_text()
+        self.show.write_text(healthy.replace("12m", "1s"))
+        time.sleep(0.8)
+        self.show.write_text(healthy)
+        self.assertTrue(self.wait_for(lambda: "".join(self.wakes()).count("idle ") == 2))
+        self.show.write_text(healthy.replace('"ready"', '"succeeded"'))
+        time.sleep(0.6)
+        self.assertEqual("".join(self.wakes()).count("idle "), 2)
+
+    def test_barrier_and_reused_watcher_pid(self):
+        record = self.home / "state/watch.pid"
+        for _ in range(10):
+            barrier = threading.Barrier(8)
+
+            def start(_):
+                barrier.wait(timeout=10)
+                p = self.ensure()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                return record.read_text()
+
+            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                stamps = set(pool.map(start, range(8)))
+            self.assertEqual(len(stamps), 1)
+            stamp = stamps.pop().split()
+            self.assertTrue(self.wait_for(lambda: self.wakes(), 4))
+            self.assertEqual(len(self.wakes()), 1)
+            original = stamp[0]
+            stamp[0] = str(self.sleeper.pid)
+            other = " ".join(stamp) + "\n"
+            record.write_text(other)
+            self.assertTrue(self.wait_for(lambda: not self._alive(original)))
+            self.assertEqual(record.read_text(), other)
+            self.assertIsNone(self.sleeper.poll())
+            self.calls.unlink()
+
+    def test_partial_recovery_timeout_and_no_duplicate_wake(self):
+        script = self.bin / "orca"
+        script.write_text(script.read_text().replace('case "$1 $2" in', """echo "$*" >> "$TRACE"
+case "$1 $2" in
+  "orchestration worker-list")
+    case "$*" in
+      *run_bad*) echo '{"ok":true,"result":{"workers":[],"nextCursor":"p"}}' ;;
+      *) cat "$WORKERS_FILE" ;;
+    esac ;;
+  "orchestration worker-show")
+    if grep -q timeout "$SHOW_FILE"; then exec sleep 3; fi
+    cat "$SHOW_FILE" ;;"""))
+        self.env.update(TRACE=str(self.t / "trace"), FML_QUERY_TIMEOUT="0.15", FML_STALL_SECS="0.5")
+        book = self.home / "data/backlog.md"
+        book.write_text("## Open work\n- [item] owner: run_bad / task_b / ctx_b.\n")
+        healthy = self.show.read_text()
+        self.show.write_text("timeout")
+        self.ensure()
+        self.assertTrue(self.wait_for(lambda: self.wakes()))
+        self.assertIn("Monitoring degraded", self.wakes()[0])
+        self.assertIn("do not infer worker exit or retry", self.wakes()[0])
+        self.assertIn("fml context", self.wakes()[0])
+        self.assertNotIn("fml status", self.wakes()[0])
+        self.assertNotIn("idle ", self.wakes()[0])
+        time.sleep(1)
+        self.assertEqual(len(self.wakes()), 1)
+        self.show.write_text('{"ok":true,"result":{"dispatchId":"ctx_abc"}}')
+        time.sleep(1.3)
+        self.assertNotIn("idle ", "".join(self.wakes()))
+        self.show.write_text(healthy)
+        self.assertTrue(self.wait_for(lambda: "12m" in "".join(self.wakes())))
+        book.write_text("")
+        time.sleep(1)
+        self.assertEqual("".join(self.wakes()).count("12m"), 1)
+        self.show.write_text("timeout")
+        before = len(self.wakes())
+        self.assertTrue(self.wait_for(lambda: len(self.wakes()) > before))
+        self.assertIn("degraded", self.wakes()[-1])
+        trace = (self.t / "trace").read_text()
+        self.assertIn("--cursor p", trace)
+        self.assertNotIn("orchestration check", trace)
 
     @staticmethod
     def _alive(pid):
