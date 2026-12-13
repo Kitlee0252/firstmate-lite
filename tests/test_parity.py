@@ -187,7 +187,7 @@ class Parity(GuardBase):
         cmd = f"orca orchestration send --to dispatch:ctx_a --body 'Land {self.proj} main fm/job {sha}'"
         self.hook("userprompt", {"prompt":"Do not merge fm/job"})
         self.denied(self.bash(cmd))
-        self.hook("userprompt", {"prompt":"merge fm/other, consider fm/job later"})
+        self.hook("userprompt", {"prompt":"merge fm/other"})
         self.denied(self.bash(cmd))
         self.hook("userprompt", {"prompt":"merge fm/job"})
         self.allowed(self.bash(cmd))

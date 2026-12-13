@@ -51,7 +51,7 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
   派发、收取消息和回复等操作仍可能要求批准。
   安装器保留手改规则，不改用户级 Codex 配置。
 - 只有一个监听，且不靠主管去装：Orca 在 Worker 完成、提问、升级（worker 丢失/退出）以及 worker 停在权限/人工提示上时唤醒主管（已实测，见 [TESTS.md](TESTS.md)），主管不轮询。其中一个缺口是“worker 活着但长时间没动静”：Orca 没有这个事件，所以 `fml` 启动主管时自己拉起一个脱离终端的监听（任何 harness 都适用）：它读本会话和待办记录中的 Orca run，自己发现所有未结束的派发，某个派发超过 `FML_STALL_SECS`（默认 600 秒）没有动静就向主管自己的 Orca 终端键入一行 `[fml watch]`，由主管读 `worker-show` 判断（健康的长等待保持沉默）；主管进程一退出它就退出，重启 `fml` 会拉起新的、自动接管已有派发。Claude、Codex 和 agy 的 SessionStart 钩子会为持锁会话启动监听，Stop 钩子会重启已退出的监听。
-- Claude 和 Codex 的钩子强制规则（[实测范围](TESTS.md#live-codex-verification)）：无锁会话不能派发/指挥/落地/清理；主管不能编辑项目或自己的合约文件（例外只能由船长自己运行 `! fml allow-edit <绝对路径>`）；主管不能运行改变状态的 git/gh；落地类 brief 必须有船长最近一条同时批准并点名该分支/PR 的话（`state/captain-log.md` 由钩子记录）；每次 `worker-start` 由钩子写入 `data/backlog.md`；`orca worktree rm` 只允许干净且已并入 main 的工作树，`--force` 一律拒绝。
+- Claude 和 Codex 的钩子强制规则（[实测范围](TESTS.md#live-codex-verification)）：无锁会话不能派发/指挥/落地/清理；主管不能编辑项目或自己的合约文件（例外只能由船长自己运行 `! fml allow-edit <绝对路径>`）；主管不能运行改变状态的 git/gh；落地指令（单行 `Land ...`）离席时一律拒绝，非 `yolo` 项目需 24 小时内最近一条点名该分支、PR 号（`PR2`/`PR 2`/`PR #2`/`#2`）或 PR URL 的船长消息里包含未被否定的合并动词（`合并`/`并入`/`merge`/`land`，允许附带其他说明，`state/captain-log.md` 由钩子记录），并实时执行 `fml verify ready`；每次 `worker-start` 由钩子写入 `data/backlog.md`；`orca worktree rm` 只允许干净且已并入 main 的工作树，`--force` 一律拒绝。
 - `/lavish-url` 同样没有后台接收，批注要在主管会话里交回。
 - 卸载原地安装时，在仓库根目录运行 `./install.sh --home "$PWD" --uninstall`，保留私有数据。
 - 信任目录：Claude 只有在目录被信任后才会应用项目白名单（`settings.json` 的 `permissions.allow`）。第一次交互式运行 `fml` 时，Claude 会询问是否信任该文件夹，选信任一次即可；在此之前，无头运行（`fml -- -p ...`）会忽略白名单（日志里会出现 “Ignoring ... permissions.allow entries”）。`install.sh` 不会去写 `~/.claude.json`，请先交互式启动一次 `fml` 完成信任。
