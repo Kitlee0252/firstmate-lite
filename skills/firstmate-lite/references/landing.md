@@ -18,7 +18,9 @@ Do not close a hold because the worker finished.
 ## Delivery
 
 Register a review in the open row as `review=URL@SHA` to receive check, head and closure changes.
-Verify pipeline evidence separately for no-mistakes.
+Check the actual diff against the delivery rules in [dispatch.md](dispatch.md).
+Verify pipeline evidence for the reviewed head separately whenever no-mistakes applies, including when an internal-only brief grew in scope.
+A green PR alone cannot prove that the pipeline ran.
 Run `fml verify ready DIR BASE BRANCH SHA [URL]` with the absolute registered clone, reviewed full head and, for GitHub, the full PR URL.
 Absent checks, drafts, stale heads and ambiguous evidence require an attended decision.
 For approval ask for exactly `merge BRANCH` or `merge URL`.

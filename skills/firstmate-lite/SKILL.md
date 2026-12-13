@@ -7,7 +7,7 @@ description: Supervisor playbook for dispatching Orca workers, delivery evidence
 
 Orca owns dispatch, worktrees, receipts, wake-ups and ask/reply. Load the `orchestration` skill (it prints the version-matched Orca guide) for every command; this playbook only adds what the supervisor decides. Read only the reference you need:
 
-- Dispatching or briefing a worker: [references/dispatch.md](references/dispatch.md)
+- Registering a project, resolving delivery, briefing or promoting a worker: [references/dispatch.md](references/dispatch.md)
 - A worker reported, a PR/branch is ready, a decision is open, or cleanup is near: [references/landing.md](references/landing.md)
 - Restart, lost or stuck worker, session lock, taking over: [references/recovery.md](references/recovery.md)
 

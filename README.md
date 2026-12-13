@@ -32,3 +32,8 @@ Use the same environment when launching and uninstalling.
 
 Run `tests/run.sh` for offline checks including plugin tests when Node.js is available.
 See the [中文使用说明](docs/README.md), [maintenance guide](docs/MAINTENANCE.md) and [MIT license](LICENSE).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, no-mistakes submissions and upstream ports.
+[GitHub Actions CI](.github/workflows/ci.yml) runs the full suite on pull requests and pushes to main.

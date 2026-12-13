@@ -68,6 +68,23 @@ class Upstream(unittest.TestCase):
     def go(self, *a):
         return run(["python3", SCRIPT, "--root", self.root, "--firstmate", self.fm, *a], env=clean_env())
 
+    def test_remote_review_uses_public_baseline_without_local_checkout(self):
+        git(self.fm, "branch", "-M", "main")
+        source = self.root / "source.json"
+        config = json.loads(source.read_text())
+        config.update(upstreamUrl=self.fm.as_uri(), upstreamMain=config["firstmate"], firstmate="0" * 40)
+        source.write_text(json.dumps(config))
+        (self.fm / "bin/fm-spawn.sh").write_text("new")
+        git(self.fm, "commit", "-qam", "change")
+        args = ["python3", SCRIPT, "--root", self.root, "--firstmate", self.root / "absent",
+                "--remote", "--strict"]
+        result = run(args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[orca] M bin/fm-spawn.sh", result.stdout)
+        config["upstreamMain"] = git(self.fm, "rev-parse", "HEAD")
+        source.write_text(json.dumps(config))
+        self.assertIn("No changes", run(args, check=True).stdout)
+
     def test_no_changes(self):
         p = self.go()
         self.assertEqual(p.returncode, 0, p.stderr)

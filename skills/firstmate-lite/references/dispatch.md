@@ -3,9 +3,10 @@
 1. **Resolve the project** for this request alone: explicit name > clear follow-up > data/captain.md project list > ask one short question. Use the project's absolute path from the captain or `orca repo list`; never guess between two local clones of the same remote.
 2. **Check before commissioning**: existing reports, open backlog items (`data/backlog.md`), and live Orca tasks for the same goal. Do not double-supervise or re-dispatch finished work.
 3. **Classify**: scout (report in `data/reports/<id>.md` or the worker's final message, no code) or ship (project change). Answer from existing evidence instead of a design-only scout. A diagnostic request is not permission to change code.
-4. **Pick the delivery mode** from `data/captain.md` (per project), else `no-mistakes`. `no-mistakes`: worker runs the no-mistakes pipeline through a PR. `direct-PR`: push and open a PR, no pipeline. `local-only`: clean committed branch, no push. Authority to build is not authority to merge, deploy or publish.
+4. **Resolve delivery** under Project and profile selection below for each ship or promotion.
+   Authority to build grants no merge, deployment or publication rights.
 5. **Write the brief to a file** under `state/briefs/` (never heredocs) and pass it with `orca orchestration worker-start --spec-file ... --worktree <selector> --agent <agent>`; see the `orchestration` skill for flags. Use `--environment local` for local work and follow the profile rules below. Use a new child worktree for code work that could collide; `current` only for read-only scouting.
-6. **Brief contents** start with a separate `ship` or `scout` line, then captain's ask in the captain's words (no direct address); project path and base branch; scout or ship; delivery mode and who may merge (the captain); definition of done; hard limits (no push/PR when local-only, nothing outside the worktree, no administering shared infrastructure); "report outcome, evidence, untested items, and the branch/PR URL via worker_done; never address the captain"; and "leave the worktree clean". Before writing it, reread `data/captain.md` and copy into the brief, verbatim, every standing brief rule it records (for example a fenced "Coding principles" block that every coding or test brief must carry) plus the project's rules. State the project's absolute path exactly as in the `## Projects` table of `data/captain.md` (else `orca repo list`), never just its name. A brief missing either is not ready to send.
+6. **Brief contents** start with a separate `ship` or `scout` line, then captain's ask in the captain's words (no direct address); project path and base branch; scout or ship; delivery mode and who may merge (the captain); definition of done; hard limits (no push/PR when local-only, nothing outside the worktree, no administering shared infrastructure); "report outcome, evidence, untested items, and the branch/PR URL via worker_done; never address the captain"; and "leave the worktree clean". Before writing it, reread `data/captain.md` and copy into the brief, verbatim, every standing brief rule it records (for example a fenced "Coding principles" block that every coding or test brief must carry) plus the project's rules. State the project's absolute path exactly as in the `## Projects` table of `data/captain.md` (register it first for ship), never just its name. A brief missing either is not ready to send.
 7. Start independent workers together, then **end your turn**. Do not poll, tail terminals or run watch loops: Orca wakes you on done, ask, lost worker and a worker parked on a prompt, and the stall watcher `fml` started with this session wakes you if one stays open and silent (nothing for you to arm). On a `[fml watch]` wake use recovery.md. For a silent worker run `worker-show`: a recently active or declared long wait needs nothing (end the turn with no chat text at all), no sign of life gets a steer or a note to the captain.
 8. Every `worker-start` is auto-recorded in `data/backlog.md` (a hook writes the ids); edit that line to add project, mode and outcome. A captain's mid-task change goes to the same worker via `orchestration send`, not a new worker.
 
@@ -19,7 +20,23 @@ Check `orca status --json` and `orca agent installed --json` on the target.
 Register a confirmed clone with `orca repo add --path DIR` and record its absolute path, mode and waiver in captain.md.
 Never guess between clones or switch a host account to work around a refusal.
 Use `orca project setups --project ID` for another machine.
-For internal-only exceptions use direct-PR only under an explicit project policy, with ambiguous work going through the pipeline.
+Keep explicit project policies.
+For a new or blank policy check `git -C DIR remote` and use `no-mistakes-prod-only` with a remote or `local-only` without one.
+Stop on lookup failure.
+Default `yolo` off and enable it only on explicit instruction for that project, for green in-scope merges alone.
+Use the registered path on its own line and a single `Delivery: MODE` line with a concrete mode.
+
+- `no-mistakes` runs the pipeline through a PR.
+- `direct-PR` pushes the branch and opens a PR without the pipeline.
+- `local-only` stops at a clean committed branch with no push or PR.
+- For `no-mistakes-prod-only`, classify actual impact at intake and record one `Surface: internal-only`, `Surface: product-facing`, `Surface: mixed` or `Surface: uncertain` line.
+  Only genuinely internal tooling, automation, contributor or operator processes and internal release or submission work take `direct-PR`.
+  Never infer internal-only from a file path, filename or project name.
+  Product-facing, mixed and uncertain work take `no-mistakes`.
+  Reassess scope changes before continuing and require pipeline evidence if impact expands.
+
+Confirm origin before PR work and no-mistakes readiness for pipeline projects.
+Never create or change remotes without explicit approval.
 
 Choose an explicit task designation first, then the applicable standing choice, else your own agent.
 In captain.md an optional `## Dispatch` section contains one row per rule in priority order, for example `ship | codex | model-id | high`.

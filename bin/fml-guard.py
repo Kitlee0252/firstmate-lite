@@ -174,19 +174,46 @@ def section(name):
             yield line.strip()
 
 
+def delivery_policy(row):
+    project = row[0]
+    mode = row[1] if len(row) > 1 else ""
+    if mode:
+        if mode not in ("local-only", "no-mistakes", "direct-PR", "no-mistakes-prod-only"):
+            deny("unknown delivery policy")
+        return mode
+    try:
+        remotes = subprocess.check_output(["git", "-C", project, "remote"],
+                                          text=True, stderr=subprocess.PIPE, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        deny("cannot determine project remotes")
+    return "no-mistakes-prod-only" if remotes.strip() else "local-only"
+
+
+def ship_mode(row, text):
+    policy = delivery_policy(row)
+    if policy != "no-mistakes-prod-only":
+        return policy
+    surfaces = re.findall(r"(?im)^[ \t]*surface[ \t]*:[ \t]*(.*)$", text)
+    return "direct-PR" if surfaces == ["internal-only"] else "no-mistakes"
+
+
 def brief_gate(text, tokens):
     for rule in section("Brief include"):
         if rule not in text:
             deny(f"missing standing brief rule: {rule}")
-    if re.search(r"^ship\b", text, re.M | re.I):
-        registered = [row.split("|") for row in section("Projects") if row.startswith("/") and row.split("|")[0].strip() in text]
-        if len(registered) != 1 or len(registered[0]) < 2:
+    if re.search(r"^[ \t]*ship\b", text, re.M | re.I):
+        registered = [[c.strip() for c in row.split("|")] for row in section("Projects")
+                      if row.startswith("/") and re.search(r"(?<!\S)" + re.escape(row.split("|")[0].strip()) +
+                                                           r"(?=$|\s)", text)]
+        if len(registered) != 1:
             deny("ship brief needs one registered project path")
-        mode = registered[0][1].strip()
-        if mode not in ("no-mistakes", "direct-PR", "local-only") or mode not in text or "never address the captain" not in text.lower():
+        mode = ship_mode(registered[0], text)
+        modes = re.findall(r"(?m)^(no-mistakes(?:-prod-only)?|direct-PR|local-only)$", text)
+        modes += re.findall(r"(?i)\bdelivery:[ \t]*([\w-]+)", text)
+        if modes != [mode] or "never address the captain" not in text.lower():
             deny(f"ship brief needs {mode} and never address the captain")
     routes = list(section("Dispatch"))
-    if not routes or "task-create" in tokens:
+    if not routes or "worker-start" not in tokens:
         return
     kind = re.search(r"^(ship|scout)\b", text, re.M | re.I)
     if not kind:
@@ -210,9 +237,9 @@ def verify(args):
     stage, project, base, branch, sha, *url = args
     matches = [[c.strip() for c in line.split("|")] for line in section("Projects")
                if line.split("|")[0].strip() == project and project.startswith("/")]
-    if len(matches) != 1 or len(matches[0]) < 3 or not re.fullmatch("[a-f0-9]{40}", sha):
+    if len(matches) != 1 or not re.fullmatch("[a-f0-9]{40}", sha):
         deny("need one registered project and a full SHA")
-    mode = matches[0][1]
+    mode = delivery_policy(matches[0])
     if base == branch or any(not re.fullmatch(r"[\w./-]+", name) or name.startswith("-") for name in (base, branch)):
         deny("invalid branch pair")
 
@@ -234,7 +261,7 @@ def verify(args):
         git("merge-base", "--is-ancestor", target, sha)
         return
     pr = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)", url[0]) if url else None
-    if mode not in ("no-mistakes", "direct-PR") or not pr:
+    if mode == "local-only" or not pr:
         deny("delivery mode needs a matching GitHub PR URL")
     repo, number = pr.groups()
     if git("remote", "get-url", "origin").removesuffix(".git") not in ("https://github.com/" + repo, "git@github.com:" + repo):
@@ -365,7 +392,11 @@ def check_bash(cmd, cwd):
                 deny("never type into another terminal; steer workers with `orchestration send`.")
             if orch in ("worker-start", "send", "reply", "dispatch", "task-create", "gate-resolve"):
                 text = brief_text(t, eff)
-                if orch in ("worker-start", "task-create") and "--task" not in t:
+                ship = re.search(r"^[ \t]*ship\b", text, re.M | re.I)
+                if orch == "send" and ("--subject=promote" in t or ("--subject", "promote") in zip(t, t[1:])) and not ship:
+                    deny("promotion needs a ship brief")
+                if (orch in ("worker-start", "task-create") and "--task" not in t or
+                        orch in ("send", "dispatch", "worker-start") and ship):
                     brief_gate(text, t)
                 landing_gate(text)
         if head == "git" or (head in ("gh", "gh-axi") and GH_MUTATING.search(rest)):
@@ -377,7 +408,8 @@ def check_bash(cmd, cwd):
                     if flag == "-C":
                         repo = real(value, repo)
             verb = args[0] if args else ""
-            if head == "git" and verb == "pull" and "--ff-only" in t and under(repo, LITE):
+            if head == "git" and repo == LITE and args == ["pull", "--ff-only"] and locked and (
+                    t[1:] == args or t[1:2] == ["-C"] and t[3:] == args):
                 continue  # /update-lite on the captain's word: fast-forward the firstmate-lite checkout only
             after = t[t.index(verb) + 1:] if verb in t else []
             reads = {"branch": ("--list", "-l", "--show-current", "-a", "-r", "-v", "-vv", "--contains", "--merged"),
@@ -507,15 +539,34 @@ def records(args):
             tmp.rename(tmp.with_suffix(".note"))
             print(key)
             return
-        if len(rest) == 3 and rest[0] == "reply" and rest[1].isdigit() and rest[2].strip():
-            path = INBOX / (rest[1] + ".note")
+        if rest and rest[0] == "reply":
+            args = rest[1:]
+            literal = args[:1] == ["--"]
+            if literal:
+                args = args[1:]
+            if not args or not args[0].isdigit():
+                deny("reply needs a numeric note id")
+            key, *words = args
+            if not literal and words[:1] == ["--"]:
+                literal, words = True, words[1:]
+            if not words or (not literal and (words[0] == "-h" or words[0].startswith("--"))):
+                deny("use reply ID -- TEXT for literal options")
+            path = INBOX / (key + ".note")
             if path not in pending():
                 deny("unknown or handled note")
+            if not literal and words[0] == "-":
+                if len(words) != 1:
+                    deny("stdin marker must stand alone")
+                body = sys.stdin.read()
+            else:
+                body = " ".join(words)
+            if not body.strip():
+                deny("empty reply")
             with path.with_suffix(".reply").open("x") as reply:
-                reply.write(rest[2])
+                reply.write(body)
             print("handled", path.stem)
             return
-        deny("usage: fml inbox note TEXT | list | reply ID TEXT | receipts")
+        deny("usage: fml inbox note TEXT | list | reply [--] ID [--] TEXT... | reply ID - | receipts")
     parser = argparse.ArgumentParser(prog="fml " + verb)
     parser.add_argument("id")
     parser.add_argument("text")
