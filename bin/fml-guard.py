@@ -251,7 +251,9 @@ def harness_name(command, args):
     # Like Firstmate, match executable paths (including native Claude versions)
     # and interpreter script names, never a harness mentioned in a prompt.
     path, rest = Path(command.lower()), args[1:]
-    if path.name in ("node", "python", "python3", "sh", "bash") and len(args) > 1:
+    # Linux comm names a shebang script, while argv[0] names its interpreter.
+    interpreters = ("node", "python", "python3", "sh", "bash")
+    if (path.name in interpreters or Path(args[0].lower()).name in interpreters) and len(args) > 1:
         path, rest = Path(args[1].lower()), args[2:]
     elif args[0].startswith("/"):
         # Linux comm may contain only the version number of the Claude binary.

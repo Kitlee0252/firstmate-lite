@@ -125,7 +125,8 @@ esac
         self.denied(self.bash("orca --environment local worktree rm --worktree current"))
 
     def test_read_grant_downgrade_only_when_bare_orca_differs(self):
-        self.env["ORCA_CLI_COMMAND"] = str(self.bin / "orca")
+        # Inside an Orca terminal, so Linux bare orca is a CLI rather than the external launcher.
+        self.env.update(ORCA_TERMINAL_HANDLE="term_x", ORCA_CLI_COMMAND=str(self.bin / "orca"))
         self.assertNotIn("capability downgrade", run([FML, "context"], env=self.env).stdout)
         self.env["ORCA_CLI_COMMAND"] = str(self.cli)
         self.assertIn("capability downgrade", run([FML, "context"], env=self.env).stdout)

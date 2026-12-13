@@ -101,7 +101,7 @@ class Fml(unittest.TestCase):
         bindir.mkdir()
         for d in ("/bin", "/usr/bin"):
             for tool in Path(d).iterdir():
-                if not tool.name.startswith("python") and not (bindir / tool.name).exists():
+                if not tool.name.startswith("python") and not os.path.lexists(bindir / tool.name):
                     (bindir / tool.name).symlink_to(tool)
         p = self.fml("claude", env=self.env | {"PATH": str(bindir)})
         self.assertEqual(p.returncode, 127)
