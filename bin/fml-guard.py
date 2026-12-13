@@ -430,7 +430,7 @@ def session_start():
 def projects():
     """[(realpath, yolo_on)] from the single authoritative registry (data/projects.md > data/captain.md)."""
     try:
-        entries, _ = fml_rules.load_projects(DATA)
+        entries, _ = fml_rules.load_projects(DATA, strict=False)
         return [(e.canonical_path, e.yolo) for e in entries]
     except OSError:
         return []
@@ -902,39 +902,32 @@ def _flag_values(tokens, flag):
     return vals
 
 
-def fetch_stored_spec(task_id=None, dispatch_id=None, run_id=None):
-    """Read actual stored task/dispatch spec from Orca. Fail closed on error or absence."""
-    if not task_id and dispatch_id:
-        show = orca_json("orchestration", "worker-show", "--dispatch", dispatch_id, "--full")
-        data = show["data"]
-        if data is None:
-            deny("cannot fetch dispatch record from Orca for retry verification")
-        if isinstance(data.get("spec"), str) and data["spec"]:
-            return data["spec"]
-        task_id = data.get("taskId") or (data.get("dispatch") or {}).get("taskId")
-        if not task_id:
-            brief_res = orca_json("orchestration", "brief", "--dispatch", dispatch_id, "--full")
-            bdata = brief_res["data"]
-            if bdata:
-                spec = bdata.get("spec") or bdata.get("brief") or (bdata.get("task") or {}).get("spec")
-                if isinstance(spec, str) and spec:
-                    return spec
-            deny("cannot resolve task spec for --retry-of; fail closed")
-    if task_id:
-        ds = orca_json("orchestration", "dispatch-show", "--task", task_id, "--full")
-        ddata = ds["data"]
-        if ddata:
-            spec = ddata.get("spec") or (ddata.get("task") or {}).get("spec")
-            if isinstance(spec, str) and spec:
-                return spec
-        if run_id:
-            tl = orca_json("orchestration", "task-list", "--run", run_id, "--full")
-            tdata = tl["data"]
-            if tdata:
-                for item in tdata.get("tasks", []):
-                    if (item.get("taskId") or item.get("id")) == task_id and isinstance(item.get("spec"), str):
-                        return item["spec"]
+def fetch_stored_spec(task_id, run_id=None):
+    """Read the stored Task spec from Orca 1.4.305 `task-list --full` (`result.tasks[].spec`). Fail closed."""
+    if not identifier(task_id) or (run_id is not None and not identifier(run_id)):
+        deny("cannot resolve the stored task for rule verification; fail closed")
+    listing = orca_json("orchestration", "task-list", *(("--run", run_id) if run_id else ()), "--full")["data"]
+    for item in (listing or {}).get("tasks", []):
+        if item.get("id") == task_id and isinstance(item.get("spec"), str) and item["spec"]:
+            return item["spec"]
     deny("cannot fetch stored task spec from Orca; fail closed")
+
+
+def dispatch_target_gate(header, t):
+    """A ship Task dispatched to an existing terminal must land in a local worktree of its project."""
+    tos = _flag_values(t, "--to")
+    if header["host"] != "local" or len(tos) != 1:
+        deny("ship dispatch needs one local --to terminal; use worker-start --on for other hosts")
+    reply = orca_json("terminal", "show", "--terminal", tos[0])["data"]
+    path = ((reply or {}).get("terminal") or {}).get("worktreePath")
+    try:
+        same = isinstance(path, str) and bool(path) and (
+            check_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            == check_git(header["project-path"], "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    except (OSError, subprocess.SubprocessError):
+        same = False
+    if not same:
+        deny("ship dispatch target is not a worktree of the rule block's project; fail closed")
 
 
 def is_land_message(text):
@@ -953,11 +946,11 @@ def enforce_rule_admission(orch, t, eff):
     def check_spec(spec_text, check_cli):
         if tiered_or_block or ("<!-- FML-RULES-BEGIN" in spec_text):
             try:
-                fml_rules.verify_brief(spec_text, t, DATA, delivery_policy, ship_mode, check_cli=check_cli)
+                return fml_rules.verify_brief(spec_text, t, DATA, delivery_policy, ship_mode, check_cli=check_cli)
             except (OSError, ValueError) as exc:
                 deny(f"rule closure refused: {exc}")
-        else:
-            brief_gate(spec_text, t)
+        brief_gate(spec_text, t)
+        return None
 
     if orch == "task-create":
         check_spec(text, check_cli=False)
@@ -967,13 +960,9 @@ def enforce_rule_admission(orch, t, eff):
         retries = _flag_values(t, "--retry-of")
         runs = _flag_values(t, "--run")
         if tasks or retries:
-            if len(tasks) > 1 or len(retries) > 1:
-                deny("ambiguous --task or --retry-of flags")
-            stored = fetch_stored_spec(
-                task_id=tasks[0] if tasks else None,
-                dispatch_id=retries[0] if retries else None,
-                run_id=runs[0] if len(runs) == 1 else None,
-            )
+            if len(tasks) != 1 or len(retries) > 1:
+                deny("worker-start --task/--retry-of needs exactly one --task naming the stored Task")
+            stored = fetch_stored_spec(tasks[0], run_id=runs[0] if len(runs) == 1 else None)
             check_spec(stored, check_cli=True)
         else:
             check_spec(text, check_cli=True)
@@ -983,8 +972,10 @@ def enforce_rule_admission(orch, t, eff):
         runs = _flag_values(t, "--run")
         if len(tasks) != 1:
             deny("orchestration dispatch requires one --task to verify stored rules")
-        stored = fetch_stored_spec(task_id=tasks[0], run_id=runs[0] if len(runs) == 1 else None)
-        check_spec(stored, check_cli=False)
+        stored = fetch_stored_spec(tasks[0], run_id=runs[0] if len(runs) == 1 else None)
+        header = check_spec(stored, check_cli=False)
+        if header and header["kind"] == "ship":
+            dispatch_target_gate(header, t)
         return
     if orch == "send":
         promote = "--subject=promote" in t or ("--subject", "promote") in zip(t, t[1:])
@@ -997,7 +988,7 @@ def enforce_rule_admission(orch, t, eff):
         target_dispatch = next((v.split(":", 1)[1] for v in tos if v.startswith("dispatch:") and v.split(":", 1)[1]), None)
         scope_change = bool(re.search(r"(?im)^[ \t]*(surface|delivery|base)[ \t]*:", text))
         if target_dispatch and (tiered_or_block or scope_change):
-            show = orca_json("orchestration", "worker-show", "--dispatch", target_dispatch)
+            show = orca_json("orchestration", "worker-show", "--dispatch", target_dispatch, "--full")
             data = show["data"]
             if data is None:
                 deny("cannot verify target dispatch state before send; fail closed")
@@ -1015,7 +1006,9 @@ def brief_command(args):
     sub = args[0]
     if sub == "build":
         p = argparse.ArgumentParser(prog="fml brief build")
-        p.add_argument("--project", required=True)
+        target = p.add_mutually_exclusive_group(required=True)
+        target.add_argument("--project")
+        target.add_argument("--no-project", action="store_true")
         p.add_argument("--kind", required=True, choices=("ship", "scout"))
         p.add_argument("--body")
         p.add_argument("--out")
@@ -1028,11 +1021,17 @@ def brief_command(args):
         p.add_argument("--effort")
         p.add_argument("--surface")
         a = p.parse_args(args[1:])
+        if a.out:
+            out = os.path.abspath(os.path.expanduser(a.out))
+            if (not holds_lock() or os.path.islink(out) or os.path.isdir(out)
+                    or not under(real(os.path.dirname(out)), real(STATE / "briefs"))):
+                deny("fml brief build --out needs the supervisor lock and a regular file under state/briefs/")
         body_text = Path(a.body).read_text(encoding="utf-8") if a.body else ""
         rendered = fml_rules.build_brief(
             DATA, a.project, a.kind, body_text, delivery_policy, ship_mode,
             base=a.base, worktree=a.worktree, repo=a.repo, host=a.host,
             agent=a.agent, model=a.model, effort=a.effort, surface=a.surface, out_path=a.out,
+            no_project=a.no_project,
         )
         if not a.out:
             sys.stdout.write(rendered)
@@ -1450,10 +1449,6 @@ def valid_result(args, data):
     if op == "task-list":
         return isinstance(data.get("tasks"), list) and all(
             isinstance(t, dict) and identifier(t.get("taskId") or t.get("id")) for t in data["tasks"])
-    if op == "dispatch-show":
-        return isinstance(data.get("spec"), str) or isinstance(data.get("task"), dict)
-    if op == "brief":
-        return isinstance(data.get("brief"), str) or isinstance(data.get("spec"), str) or isinstance(data.get("task"), dict)
     field = {"status": "runtime", "terminal": "terminal", "worktree": "worktree"}.get(op)
     return isinstance(data.get(field), dict)
 

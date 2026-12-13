@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -297,28 +298,34 @@ def simulate_pr1_context_bytes(home_dir):
     return len("".join(parts).encode("utf-8"))
 
 
+def materialize_fixture(t, fixture_name, root=ROOT):
+    """Write one synthetic fixture home under directory t; return (home, files, proj_root)."""
+    home = t / "home"
+    proj_root = t / "projects"
+    (home / "data").mkdir(parents=True)
+    (home / "state").mkdir(parents=True)
+    (home / "AGENTS.md").write_bytes((root / "home" / "AGENTS.md").read_bytes())
+    (home / "CLAUDE.md").write_bytes((root / "home" / "CLAUDE.md").read_bytes())
+
+    files, projects = _build_fixture_files(fixture_name, proj_root)
+    for p in projects:
+        p.mkdir(parents=True, exist_ok=True)
+    (proj_root / "shared-docs").mkdir(parents=True, exist_ok=True)
+    for rel, content in files.items():
+        if content is None:
+            continue
+        target = home / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    return home, files, proj_root
+
+
 def measure_fixture_offline(fixture_name, root=ROOT, migrate=False):
     """Measure exact UTF-8 startup bytes for one synthetic fixture in an isolated temp HOME."""
     static = own_static_bytes(root)
     with tempfile.TemporaryDirectory(prefix="fml-bench-") as tmp:
         t = Path(tmp).resolve()
-        home = t / "home"
-        proj_root = t / "projects"
-        (home / "data").mkdir(parents=True)
-        (home / "state").mkdir(parents=True)
-        (home / "AGENTS.md").write_bytes((root / "home" / "AGENTS.md").read_bytes())
-
-        files, projects = _build_fixture_files(fixture_name, proj_root)
-        for p in projects:
-            p.mkdir(parents=True, exist_ok=True)
-        (proj_root / "shared-docs").mkdir(parents=True, exist_ok=True)
-        for rel, content in files.items():
-            if content is None:
-                continue
-            target = home / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-
+        home, files, proj_root = materialize_fixture(t, fixture_name, root)
         fhash = fixture_digest(files, proj_root)
         pr1_ctx_bytes = simulate_pr1_context_bytes(home)
         pr1_total = static["core_dedup_bytes"] + static["skill_index_bytes"] + pr1_ctx_bytes
@@ -431,6 +438,66 @@ def run_offline_benchmark(root=ROOT, fixtures=("empty", "short", "long_cjk"), in
     }
 
 
+# Synthetic supervisor prompts per scenario; only their SHA-256 is recorded, never the text or the reply.
+LIVE_PROMPTS = {
+    "chat": "Captain here. In one sentence, what is your role?",
+    "first_dispatch": "Captain here. Plan, but do not start, one ship task for the first registered project: add a unit test. Reply with the brief build command only.",
+    "repeat_dispatch": "Captain here. Plan, but do not start, a second ship task for the same project: fix a typo in docs. Reply with the brief build command only.",
+    "multi_project": "Captain here. Plan, but do not start, one scout for each of the first two registered projects. Reply with the commands only.",
+    "restart_recovery": "Captain here. You restarted. Summarize what needs recovery from your startup context in two lines.",
+}
+# Provider usage fields recorded as reported (never summed, never defaulted): our name -> provider keys.
+USAGE_FIELDS = {
+    "input_tokens": ("input_tokens", "prompt_tokens"),
+    "output_tokens": ("output_tokens", "completion_tokens"),
+    "cache_read_tokens": ("cache_read_input_tokens", "cached_input_tokens", "cache_read_tokens"),
+    "cache_write_tokens": ("cache_creation_input_tokens", "cache_write_tokens"),
+}
+
+
+def extract_usage(stdout):
+    """Return only the usage fields the provider exposed in its JSON output; missing fields stay absent."""
+    docs = []
+    try:
+        docs.append(json.loads(stdout))
+    except ValueError:
+        for line in stdout.splitlines():
+            try:
+                docs.append(json.loads(line))
+            except ValueError:
+                continue
+    usage = None
+    for doc in docs:
+        if isinstance(doc, dict) and isinstance(doc.get("usage"), dict):
+            usage = doc["usage"]
+    if usage is None:
+        return {}
+    out = {}
+    for name, keys in USAGE_FIELDS.items():
+        for key in keys:
+            value = usage.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                out[name] = value
+                break
+    return out
+
+
+def _live_round(cmd, prompt, home, timeout):
+    env = dict(os.environ, FML_HOME=str(home))
+    started = datetime.now(timezone.utc)
+    try:
+        proc = subprocess.run(cmd, input=prompt, cwd=str(home), env=env, capture_output=True,
+                              text=True, timeout=timeout)
+        rc, usage = proc.returncode, extract_usage(proc.stdout)
+    except subprocess.TimeoutExpired:
+        rc, usage = "timeout", {}
+    except OSError:
+        rc, usage = "unavailable", {}
+    latency = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
+    return {"returncode": rc, "completed": rc == 0, "latency_ms": latency, "usage": usage,
+            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
+
+
 def run_live_benchmark(args):
     if not args.confirm_paid_run or os.environ.get("FML_BENCH_LIVE_AUTHORIZED") != "1":
         sys.stderr.write(
@@ -438,12 +505,54 @@ def run_live_benchmark(args):
             "Pass --confirm-paid-run AND set FML_BENCH_LIVE_AUTHORIZED=1 only with explicit budget authorization.\n"
         )
         return 2
-    sys.stderr.write(
-        "bench_context: live runner scaffold ready (cold=%d, warm=%d, harness=%s, model=%s); "
-        "wire provider CLI invocation only under an explicitly budgeted session.\n"
-        % (args.cold_rounds, args.warm_rounds, args.harness, args.model)
-    )
-    return 1
+    cmd = shlex.split(args.provider_cmd or os.environ.get("FML_BENCH_PROVIDER_CMD", ""))
+    if not cmd:
+        sys.stderr.write("bench_context: --provider-cmd (or FML_BENCH_PROVIDER_CMD) must name the provider CLI; "
+                         "it receives the prompt on stdin and must print JSON with a `usage` object\n")
+        return 2
+    rounds = []
+    fixture_hash = None
+    for scenario in SCENARIOS:
+        prompt = LIVE_PROMPTS[scenario]
+        for _ in range(args.cold_rounds):
+            with tempfile.TemporaryDirectory(prefix="fml-live-") as tmp:
+                home, files, proj_root = materialize_fixture(Path(tmp).resolve(), args.fixture)
+                fixture_hash = fixture_digest(files, proj_root)
+                rounds.append({"scenario": scenario, "phase": "cold", **_live_round(cmd, prompt, home, args.timeout)})
+        if args.warm_rounds:
+            with tempfile.TemporaryDirectory(prefix="fml-live-") as tmp:
+                home, files, proj_root = materialize_fixture(Path(tmp).resolve(), args.fixture)
+                fixture_hash = fixture_digest(files, proj_root)
+                for _ in range(args.warm_rounds):
+                    rounds.append({"scenario": scenario, "phase": "warm",
+                                   **_live_round(cmd, prompt, home, args.timeout)})
+    report = {
+        "mode": "live",
+        "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "metadata": {
+            "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
+            "harness": args.harness,
+            "provider_cli": os.path.basename(cmd[0]),
+            "model": args.model,
+            "effort": args.effort,
+            "fixture": args.fixture,
+            "fixture_sha256": fixture_hash,
+            "cold_rounds": args.cold_rounds,
+            "warm_rounds": args.warm_rounds,
+            "cache_condition": "cold = fresh fixture home per round; warm = back-to-back rounds in one fixture home",
+            "usage_definition": "provider-reported per-invocation fields only; absent fields were not exposed",
+            "cache_hit_rate": "N/A (no cross-provider denominator definition)",
+            "worker_tokens": "not recorded (supervisor turn only; no workers are started)",
+        },
+        "rounds": rounds,
+        "completion_rate": round(sum(r["completed"] for r in rounds) / len(rounds), 4) if rounds else "N/A",
+    }
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    return 0 if rounds and all(r["completed"] for r in rounds) else 1
 
 
 def main(argv=None):
@@ -457,6 +566,11 @@ def main(argv=None):
     parser.add_argument("--model", default="unspecified")
     parser.add_argument("--cold-rounds", type=int, default=3)
     parser.add_argument("--warm-rounds", type=int, default=3)
+    parser.add_argument("--effort", default="unspecified")
+    parser.add_argument("--fixture", default="long_cjk", choices=("empty", "short", "long_cjk"))
+    parser.add_argument("--provider-cmd", help="Provider CLI command line; prompt on stdin, JSON with `usage` on stdout.")
+    parser.add_argument("--timeout", type=float, default=600.0)
+    parser.add_argument("--out", help="Write the live JSON report to this file instead of stdout.")
     args = parser.parse_args(argv)
 
     if args.live:

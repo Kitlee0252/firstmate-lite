@@ -22,6 +22,8 @@ GLOBAL_END = "\n<!-- FML-GLOBAL-RULES-END -->\n"
 PROJECT_BEGIN = "<!-- FML-PROJECT-RULES-BEGIN -->\n"
 PROJECT_END = "\n<!-- FML-PROJECT-RULES-END -->\n"
 BLOCK_END = "<!-- FML-RULES-END v1 -->"
+STANDING_RULE_SECTIONS = ("Coding principles",)
+NO_PROJECT = "-"
 
 
 @dataclass(frozen=True)
@@ -96,8 +98,36 @@ def _iter_section_lines(text, heading, allow_unheaded=False):
             yield line.strip()
 
 
-def load_projects(data_dir):
-    """Load registered projects from single authoritative source (projects.md > captain.md)."""
+def _section_body(text, heading):
+    lines, active = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            active = line == "## " + heading
+        elif active:
+            lines.append(line)
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def standing_rules_text(captain_text):
+    """Canonical global mandatory rules held in legacy captain.md: Brief include lines, then standing sections verbatim."""
+    lines = list(_iter_section_lines(captain_text, "Brief include"))
+    out = "\n".join(lines) + "\n" if lines else ""
+    for heading in STANDING_RULE_SECTIONS:
+        body = _section_body(captain_text, heading)
+        if body:
+            out += ("\n" if out else "") + f"## {heading}\n" + body
+    return out
+
+
+def load_projects(data_dir, strict=True):
+    """Load registered projects from single authoritative source (projects.md > captain.md).
+
+    strict=False keeps every distinct registered path (first row wins) for the hard-rule-1 protection list.
+    """
     data_dir = Path(data_dir)
     proj_file = data_dir / "projects.md"
     cap_file = data_dir / "captain.md"
@@ -130,18 +160,22 @@ def load_projects(data_dir):
         rules_decl = cells[5] if len(cells) > 5 else ""
         if slug_raw.startswith("rules=") and not rules_decl:
             rules_decl, slug_raw = slug_raw, ""
-        if slug_raw and slug_raw != "-":
-            if not SLUG_RE.fullmatch(slug_raw):
-                raise ValueError(f"invalid project slug: {slug_raw}")
-            slug = slug_raw
-        else:
-            slug = derive_slug(canonical)
-        if rules_decl not in ("", "rules=file", "rules=none"):
-            raise ValueError(f"invalid project rules declaration: {rules_decl}")
-        if canonical in seen_paths:
-            raise ValueError(f"duplicate registered project path: {canonical}")
-        if slug in seen_slugs:
-            raise ValueError(f"duplicate project slug: {slug}")
+        slug = slug_raw if slug_raw and slug_raw != "-" else derive_slug(canonical)
+        problem = None
+        if not SLUG_RE.fullmatch(slug):
+            problem = f"invalid project slug: {slug_raw}"
+        elif rules_decl not in ("", "rules=file", "rules=none"):
+            problem = f"invalid project rules declaration: {rules_decl}"
+        elif canonical in seen_paths:
+            problem = f"duplicate registered project path: {canonical}"
+        elif slug in seen_slugs:
+            problem = f"duplicate project slug: {slug}"
+        if problem:
+            if strict:
+                raise ValueError(problem)
+            if canonical in seen_paths:
+                continue
+            slug, rules_decl = derive_slug(canonical), ""
         seen_paths.add(canonical)
         seen_slugs.add(slug)
         entries.append(ProjectEntry(canonical, policy, yolo, note, slug, rules_decl))
@@ -181,13 +215,15 @@ def load_global_rules(data_dir):
     data_dir = Path(data_dir)
     rules_file = data_dir / "rules.md"
     if os.path.lexists(str(rules_file)):
+        if not os.path.lexists(str(data_dir / "projects.md")):
+            raise ValueError("data/rules.md is only valid in a migrated home (data/projects.md); "
+                             "keep global rules in captain.md or run fml migrate")
         raw, sha = safe_read_bytes(rules_file, data_dir)
         return RulesSnapshot("file", raw, sha)
     cap_file = data_dir / "captain.md"
     if os.path.lexists(str(cap_file)):
-        lines = list(_iter_section_lines(cap_file.read_text(encoding="utf-8"), "Brief include"))
-        if lines:
-            raw = ("\n".join(lines) + "\n").encode("utf-8")
+        raw = standing_rules_text(cap_file.read_text(encoding="utf-8")).encode("utf-8")
+        if raw:
             return RulesSnapshot("captain", raw, hashlib.sha256(raw).hexdigest())
     return RulesSnapshot("empty", b"", EMPTY_SHA256)
 
@@ -250,8 +286,8 @@ def _validate_profile(routes, kind, agent, model, effort):
 def render_rule_block(entry, kind, delivery, host, repo, worktree, base, profile, global_rules, project_rules):
     header_lines = [
         "schema: fml-rules-v1",
-        f"project-id: {entry.slug}",
-        f"project-path: {entry.canonical_path}",
+        f"project-id: {entry.slug if entry else NO_PROJECT}",
+        f"project-path: {entry.canonical_path if entry else NO_PROJECT}",
         f"kind: {kind}",
         f"delivery: {delivery}",
         f"host: {host}",
@@ -280,6 +316,21 @@ def render_rule_block(entry, kind, delivery, host, repo, worktree, base, profile
     )
 
 
+def _project_snapshot(data_dir, entry, tiered):
+    if entry is None:
+        return RulesSnapshot("none", b"", EMPTY_SHA256)
+    return load_project_rules(data_dir, entry, tiered)
+
+
+def _reject_registered_target(entries, entry, selector):
+    target = os.path.realpath(os.path.expanduser(selector[5:]))
+    for e in entries:
+        if e is not entry and _under(target, e.canonical_path):
+            if entry is None:
+                raise ValueError(f"{selector} belongs to registered project {e.slug}; build with --project")
+            raise ValueError(f"{selector} belongs to another registered project")
+
+
 def build_brief(
     data_dir,
     project_query,
@@ -296,16 +347,22 @@ def build_brief(
     effort=None,
     surface=None,
     out_path=None,
+    no_project=False,
 ):
     if kind not in ("ship", "scout"):
         raise ValueError("kind must be ship or scout")
     entries, _ = load_projects(data_dir)
-    entry = resolve_project(entries, project_query)
+    if no_project:
+        if kind != "scout" or project_query:
+            raise ValueError("--no-project is only for scouts and excludes --project")
+        entry = None
+    else:
+        entry = resolve_project(entries, project_query)
     tiered = is_tiered_home(data_dir)
     routes = load_dispatch_routes(data_dir)
     profile = _validate_profile(routes, kind, agent, model, effort)
     global_rules = load_global_rules(data_dir)
-    project_rules = load_project_rules(data_dir, entry, tiered)
+    project_rules = _project_snapshot(data_dir, entry, tiered)
 
     if kind == "ship":
         if not base or not BRANCH_RE.fullmatch(base) or base.startswith("-"):
@@ -326,14 +383,18 @@ def build_brief(
     worktree = (worktree or ("current" if kind == "scout" else "new-child")).strip()
     if not worktree or any(ch.isspace() for ch in worktree):
         raise ValueError("invalid --worktree")
-    repo = (repo or f"path:{entry.canonical_path}").strip()
+    repo = (repo or (f"path:{entry.canonical_path}" if entry else NO_PROJECT)).strip()
     if not repo or any(ch.isspace() for ch in repo):
         raise ValueError("invalid --repo")
+    if entry is None:
+        for selector in (repo, worktree):
+            if selector.startswith("path:"):
+                _reject_registered_target(entries, None, selector)
 
     rule_block = render_rule_block(
         entry, kind, delivery, host, repo, worktree, base, profile, global_rules, project_rules
     )
-    meta = [kind, entry.canonical_path]
+    meta = [kind] + ([entry.canonical_path] if entry else [])
     if base != "-":
         meta.append(f"Base: {base}")
     if kind == "ship":
@@ -347,7 +408,7 @@ def build_brief(
 
     # Re-read rules snapshot immediately before publishing to catch concurrent modification.
     g2 = load_global_rules(data_dir)
-    p2 = load_project_rules(data_dir, entry, tiered)
+    p2 = _project_snapshot(data_dir, entry, tiered)
     if (g2.mode, g2.sha256, p2.mode, p2.sha256) != (
         global_rules.mode, global_rules.sha256, project_rules.mode, project_rules.sha256
     ):
@@ -450,15 +511,21 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
     """Verify full rule closure: exact raw bytes, hashes, project, delivery, base, repo, worktree, host, profile."""
     header, global_payload, project_payload = parse_rule_block(text)
     entries, _ = load_projects(data_dir)
-    entry = resolve_project(entries, header["project-id"])
-    if entry.canonical_path != header["project-path"]:
-        raise ValueError("project-path does not match registered canonical path")
+    if header["project-id"] == NO_PROJECT:
+        if (header["kind"] != "scout" or header["project-path"] != NO_PROJECT
+                or header["project-rules-mode"] != "none" or project_payload):
+            raise ValueError("a project-less rule block is only valid for a scout without project rules")
+        entry = None
+    else:
+        entry = resolve_project(entries, header["project-id"])
+        if entry.canonical_path != header["project-path"]:
+            raise ValueError("project-path does not match registered canonical path")
 
     # Reject if free text names a different registered project path.
     outside = text.replace(text[text.find(BLOCK_BEGIN): text.find(BLOCK_END) + len(BLOCK_END)], "")
     other_hits = [
         e.canonical_path for e in entries
-        if e.canonical_path != entry.canonical_path
+        if e is not entry
         and re.search(r"(?<!\S)" + re.escape(e.canonical_path) + r"(?=$|\s)", outside)
     ]
     if other_hits:
@@ -466,7 +533,7 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
 
     tiered = is_tiered_home(data_dir)
     current_global = load_global_rules(data_dir)
-    current_project = load_project_rules(data_dir, entry, tiered)
+    current_project = _project_snapshot(data_dir, entry, tiered)
 
     if (header["global-rules-mode"] != current_global.mode
             or header["global-rules-sha256"] != current_global.sha256
@@ -506,7 +573,7 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
     if len(profile_parts) != 3:
         raise ValueError("malformed profile in rule block")
     routes = load_dispatch_routes(data_dir)
-    _validate_profile(routes, kind, *profile_parts)
+    profile_parts = _validate_profile(routes, kind, *profile_parts)
 
     if check_cli and tokens:
         # Host / environment / --on binding
@@ -519,6 +586,8 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
                 raise ValueError(f"--on {ons[0]} does not match rule block host {header['host']}")
         elif envs and envs[0] != header["host"]:
             raise ValueError(f"--environment {envs[0]} does not match rule block host {header['host']}")
+        elif header["host"] != "local" and "worker-start" in tokens:
+            raise ValueError(f"rule block host {header['host']} requires --on {header['host']}")
 
         # Repo binding
         repos = _flag_values(tokens, "--repo")
@@ -526,7 +595,11 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
             raise ValueError("duplicate --repo flags")
         if repos:
             rval = repos[0]
-            if rval.startswith("path:"):
+            if rval.startswith("path:") and entry is None:
+                _reject_registered_target(entries, None, rval)
+                if header["repo"] != NO_PROJECT and rval != header["repo"]:
+                    raise ValueError(f"--repo {rval} does not match rule block repo {header['repo']}")
+            elif rval.startswith("path:"):
                 if os.path.realpath(rval[5:]) != entry.canonical_path:
                     raise ValueError(f"--repo {rval} does not match project {entry.canonical_path}")
             elif rval != header["repo"]:
@@ -539,9 +612,7 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
         if wts:
             wval = wts[0]
             if wval.startswith("path:"):
-                wreal = os.path.realpath(wval[5:])
-                if any(_under(wreal, e.canonical_path) for e in entries if e.canonical_path != entry.canonical_path):
-                    raise ValueError(f"--worktree {wval} belongs to another registered project")
+                _reject_registered_target(entries, entry, wval)
             if header["worktree"] != "any" and wval != header["worktree"]:
                 raise ValueError(f"--worktree {wval} does not match rule block worktree {header['worktree']}")
 
@@ -551,6 +622,13 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
             raise ValueError("duplicate --base-branch flags")
         if bases and bases[0] != header["base"]:
             raise ValueError(f"--base-branch {bases[0]} does not match rule block base {header['base']}")
+
+        if "worker-start" in tokens and kind == "ship":
+            if not wts and not _flag_values(tokens, "--retry-of"):
+                raise ValueError("ship worker-start requires --worktree matching the rule block")
+            if wts and wts[0] in ("new-child", "new-top-level") and not (repos and bases):
+                raise ValueError("ship worker-start on a new worktree requires --repo and --base-branch "
+                                 "matching the rule block")
 
         # Agent / model / effort profile binding (enforced on worker-start)
         if "worker-start" in tokens:
@@ -563,7 +641,7 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
 
     # Second read right before allowing to minimize TOCTOU window on rule changes.
     g2 = load_global_rules(data_dir)
-    p2 = load_project_rules(data_dir, entry, tiered)
+    p2 = _project_snapshot(data_dir, entry, tiered)
     if (g2.sha256, p2.sha256) != (current_global.sha256, current_project.sha256):
         raise ValueError("rules changed concurrently during verification; rebuild brief")
     return header

@@ -49,21 +49,24 @@ class RuleClosureT6(GuardBase):
         self.proj_c_rules = self.home / "data" / "projects" / "remote-app" / "rules.md"
         self.proj_c_rules.write_text("Project remote-app rule: keep CI green on macOS and Linux.\n", encoding="utf-8")
 
-        # Stub Orca CLI for dispatch-show / task-list / worker-show / brief queries
+        # Stub Orca CLI answering with the Orca 1.4.305 `--full --json` envelopes read from the installed bundle:
+        # task-list -> result.tasks[] task rows {id, run_id, spec, status, ...};
+        # worker-show -> result.dispatch {id, runId, taskId, status} + result.worker {state};
+        # terminal show -> result.terminal {handle, worktreePath}.
         self.bin = self.t / "stub-bin"
         self.bin.mkdir()
-        self.stored_task_file = self.t / "stored_task.json"
         self.worker_show_file = self.t / "worker_show.json"
-        self.brief_show_file = self.t / "brief_show.json"
         self.task_list_file = self.t / "task_list.json"
+        self.terminal_file = self.t / "terminal.json"
+        self.orca_log = self.t / "orca_calls.log"
         orca = self.bin / "orca"
         orca.write_text(
             "#!/bin/sh\n"
+            'echo "$*" >> "$ORCA_LOG"\n'
             'case "$1 $2" in\n'
-            '  "orchestration dispatch-show") cat "$STORED_TASK_FILE" ;;\n'
             '  "orchestration task-list") cat "$TASK_LIST_FILE" ;;\n'
             '  "orchestration worker-show") cat "$WORKER_SHOW_FILE" ;;\n'
-            '  "orchestration brief") cat "$BRIEF_SHOW_FILE" ;;\n'
+            '  "terminal show") cat "$TERMINAL_FILE" ;;\n'
             '  *) echo \'{"ok":false,"error":{"message":"unexpected"}}\'; exit 1 ;;\n'
             "esac\n"
         )
@@ -71,19 +74,42 @@ class RuleClosureT6(GuardBase):
         self.env.update(
             PATH=f"{self.bin}:{self.env['PATH']}",
             ORCA_CLI_COMMAND=str(orca),
-            STORED_TASK_FILE=str(self.stored_task_file),
             TASK_LIST_FILE=str(self.task_list_file),
             WORKER_SHOW_FILE=str(self.worker_show_file),
-            BRIEF_SHOW_FILE=str(self.brief_show_file),
+            TERMINAL_FILE=str(self.terminal_file),
+            ORCA_LOG=str(self.orca_log),
         )
         self.lock(os.getpid())
+
+    def store_task(self, task_id, spec, run_id="run_1"):
+        self.task_list_file.write_text(json.dumps({
+            "id": "req_1", "ok": True,
+            "result": {"runId": run_id, "legacyReadOnly": False, "count": 1, "tasks": [
+                {"id": task_id, "run_id": run_id, "parent_id": None, "spec": spec, "status": "ready",
+                 "deps": "[]", "result": None, "created_at": "2026-12-14 00:00:00", "completed_at": None},
+            ]},
+            "_meta": {"runtimeId": "rt_1"},
+        }), encoding="utf-8")
+
+    def show_worker(self, dispatch_id, state, task_id="task_1"):
+        self.worker_show_file.write_text(json.dumps({
+            "id": "req_2", "ok": True,
+            "result": {"dispatch": {"id": dispatch_id, "runId": "run_1", "taskId": task_id, "task_id": task_id,
+                                    "status": state}, "worker": {"state": state}, "projection": {}},
+        }), encoding="utf-8")
+
+    def show_terminal(self, handle, worktree):
+        self.terminal_file.write_text(json.dumps({
+            "ok": True, "result": {"terminal": {"handle": handle, "worktreePath": str(worktree)}},
+        }), encoding="utf-8")
 
     def build_brief(self, out_path, project="app-a", kind="ship", body="Implement feature X.\n",
                     base="main", worktree="new-child", repo=None, host="local",
                     agent=None, model=None, effort=None, surface=None, ok=True):
         body_file = self.t / "body.md"
         body_file.write_text(body, encoding="utf-8")
-        cmd = [str(FML), "brief", "build", "--project", str(project), "--kind", kind,
+        target = ["--no-project"] if project is None else ["--project", str(project)]
+        cmd = [str(FML), "brief", "build", *target, "--kind", kind,
                "--body", str(body_file), "--out", str(out_path), "--worktree", worktree, "--host", host]
         if base:
             cmd += ["--base", base]
@@ -187,17 +213,14 @@ class RuleClosureT6(GuardBase):
             f"orca orchestration worker-start --environment local --spec 'ship\n{self.proj_a}\nDelivery: local-only\nNever address the captain.' "
             "--worktree new-child --agent codex --model model-ship --effort high"
         ))
-        # task-list --full fallback when dispatch-show omits spec
-        self.stored_task_file.write_text('{"ok":false,"error":{"message":"unsupported"}}', encoding="utf-8")
-        self.task_list_file.write_text(json.dumps({
-            "ok": True,
-            "result": {"tasks": [{"taskId": "task_fb", "spec": inline}]},
-        }), encoding="utf-8")
+        # Stored spec of a Task in a named run is read from `task-list --run R --full`
+        self.store_task("task_fb", inline, run_id="run_fb")
         self.allowed(self.bash(
             f"orca orchestration worker-start --environment local --run run_fb --task task_fb "
             f"--worktree new-child --repo path:{self.proj_a} --base-branch main "
             "--agent codex --model model-ship --effort high"
         ))
+        self.assertIn("orchestration task-list --run run_fb --full --json", self.orca_log.read_text())
 
     def test_tampering_stale_hash_symlink_escape_and_parameter_mismatches_denied(self):
         brief = self.home / "state" / "briefs" / "t_neg.md"
@@ -227,6 +250,10 @@ class RuleClosureT6(GuardBase):
         self.denied(self.bash(good_cmd.replace("--model model-ship", "--model other-model")))
         self.denied(self.bash(good_cmd.replace("--effort high", "--effort low")))
         self.denied(self.bash(good_cmd.replace("--agent codex", "--agent claude")))
+        # Missing target flags never default to the caller's repo, ref or worktree
+        self.denied(self.bash(good_cmd.replace(f"--repo path:{self.proj_a} ", "")))
+        self.denied(self.bash(good_cmd.replace("--base-branch main ", "")))
+        self.denied(self.bash(good_cmd.replace("--worktree new-child ", "")))
 
         # 4) Duplicate rule block in brief
         brief.write_text(good_text + "\n" + good_text, encoding="utf-8")
@@ -301,10 +328,7 @@ class RuleClosureT6(GuardBase):
         ))
 
         # 2) worker-start --task (ready task): reads stored spec from Orca and verifies current rules
-        self.stored_task_file.write_text(json.dumps({
-            "ok": True,
-            "result": {"task": {"taskId": "task_1", "spec": spec_text}},
-        }), encoding="utf-8")
+        self.store_task("task_1", spec_text)
         start_task = (
             f"orca orchestration worker-start --environment local --task task_1 "
             f"--worktree new-child --repo path:{self.proj_a} --base-branch main "
@@ -314,16 +338,22 @@ class RuleClosureT6(GuardBase):
         # Wrong model on --task start denied
         self.denied(self.bash(start_task.replace("--model model-ship", "--model wrong-model")))
 
-        # 3) dispatch --task --inject: verified via stored spec
+        # 3) dispatch --task --inject: verified via stored spec and the target terminal's repository
+        self.show_terminal("term_1", self.proj_a)
         self.allowed(self.bash("orca orchestration dispatch --task task_1 --to term_1 --inject"))
+        self.show_terminal("term_1", self.proj_b)
+        self.denied(self.bash("orca orchestration dispatch --task task_1 --to term_1 --inject"))
+        self.show_terminal("term_1", self.proj_a)
 
-        # 4) --retry-of: reads worker-show -> dispatch-show and verifies current rules
-        self.worker_show_file.write_text(json.dumps({
-            "ok": True,
-            "result": {"dispatchId": "ctx_1", "taskId": "task_1", "state": "failed", "liveness": "exited"},
-        }), encoding="utf-8")
+        # 4) --retry-of names its Task (Orca 1.4.305 contract); the stored spec is verified against current rules
+        self.denied(self.bash(
+            "orca orchestration worker-start --environment local --retry-of ctx_1 "
+            f"--worktree new-child --repo path:{self.proj_a} --base-branch main "
+            "--agent codex --model model-ship --effort high"
+        ))
+        self.show_worker("ctx_1", "failed")
         self.allowed(self.bash(
-            f"orca orchestration worker-start --environment local --retry-of ctx_1 "
+            f"orca orchestration worker-start --environment local --task task_1 --retry-of ctx_1 "
             f"--worktree new-child --repo path:{self.proj_a} --base-branch main "
             "--agent codex --model model-ship --effort high"
         ))
@@ -341,10 +371,7 @@ class RuleClosureT6(GuardBase):
         self.allowed(self.bash(f"orca orchestration send --to dispatch:ctx_1 --body-file {brief}"))
 
         # 7) send to LIVE active dispatch: ordinary steer allowed without disrupting running task
-        self.worker_show_file.write_text(json.dumps({
-            "ok": True,
-            "result": {"dispatchId": "ctx_live", "taskId": "task_1", "state": "running", "liveness": "live"},
-        }), encoding="utf-8")
+        self.show_worker("ctx_live", "running")
         self.allowed(self.bash("orca orchestration send --to dispatch:ctx_live --body 'Focus on parser edge case.'"))
         # Scope change sent to live dispatch requires full rule verification
         self.denied(self.bash("orca orchestration send --to dispatch:ctx_live --body 'Surface: product-facing\nExpand scope.'"))
@@ -353,22 +380,106 @@ class RuleClosureT6(GuardBase):
         self.proj_a_rules.write_text("Project app-a rule v2: stricter policy.\n", encoding="utf-8")
         self.denied(self.bash(start_task))
         self.denied(self.bash("orca orchestration dispatch --task task_1 --to term_1 --inject"))
-        self.worker_show_file.write_text(json.dumps({
-            "ok": True,
-            "result": {"dispatchId": "ctx_1", "taskId": "task_1", "state": "failed", "liveness": "exited"},
-        }), encoding="utf-8")
+        self.show_worker("ctx_1", "failed")
         self.denied(self.bash(
-            f"orca orchestration worker-start --environment local --retry-of ctx_1 "
+            f"orca orchestration worker-start --environment local --task task_1 --retry-of ctx_1 "
             f"--worktree new-child --repo path:{self.proj_a} --base-branch main "
             "--agent codex --model model-ship --effort high"
         ))
         self.denied(self.bash(f"orca orchestration send --to dispatch:ctx_1 --body-file {brief}"))
 
         # 9) Orca query error when fetching stored spec or dispatch state -> fail closed
-        self.stored_task_file.write_text('{"ok":false,"error":{"message":"unavailable"}}', encoding="utf-8")
+        self.task_list_file.write_text('{"ok":false,"error":{"message":"unavailable"}}', encoding="utf-8")
         self.denied(self.bash(start_task))
         self.worker_show_file.write_text('{"ok":false,"error":{"message":"unavailable"}}', encoding="utf-8")
         self.denied(self.bash("orca orchestration send --to dispatch:ctx_unknown --body 'hi'"))
+
+    def test_dispatch_pins_added_after_build_are_enforced(self):
+        pf = self.home / "data" / "projects.md"
+        with_routes = pf.read_text(encoding="utf-8")
+        pf.write_text(with_routes.split("## Dispatch")[0], encoding="utf-8")
+        brief = self.home / "state" / "briefs" / "unpinned.md"
+        self.build_brief(brief, project="app-a", kind="ship", base="main")
+        self.assertIn("profile: -|-|-", brief.read_text(encoding="utf-8"))
+        pf.write_text(with_routes.replace("model-ship", "model-x"), encoding="utf-8")
+        cmd = (f"orca orchestration worker-start --environment local --spec-file {brief} "
+               f"--worktree new-child --repo path:{self.proj_a} --base-branch main ")
+        self.denied(self.bash(cmd + "--agent claude"))
+        self.denied(self.bash(cmd + "--agent codex --effort high"))
+        self.allowed(self.bash(cmd + "--agent codex --model model-x --effort high"))
+
+    def test_remote_host_requires_on(self):
+        brief = self.home / "state" / "briefs" / "remote.md"
+        self.build_brief(brief, project="app-a", kind="ship", base="main", host="remote-box",
+                         agent="codex", model="model-ship", effort="high")
+        cmd = (f"orca orchestration worker-start --spec-file {brief} --worktree new-child "
+               f"--repo path:{self.proj_a} --base-branch main --agent codex --model model-ship --effort high")
+        self.denied(self.bash(cmd))
+        self.allowed(self.bash(cmd + " --on remote-box"))
+
+    def test_brief_out_is_confined_to_state_briefs_and_needs_the_lock(self):
+        target = self.proj_a / "main.py"
+        self.build_brief(target, project="app-a", kind="scout", base=None, worktree="current",
+                         agent="claude", model="model-scout", effort="medium", ok=False)
+        self.assertFalse(target.exists())
+        home_contract = self.home / "AGENTS.md"
+        before = home_contract.read_bytes() if home_contract.exists() else None
+        self.build_brief(home_contract, project="app-a", kind="scout", base=None, worktree="current",
+                         agent="claude", model="model-scout", effort="medium", ok=False)
+        self.assertEqual(home_contract.read_bytes() if home_contract.exists() else None, before)
+        (self.home / "state" / "session.lock").unlink()
+        inside = self.home / "state" / "briefs" / "nolock.md"
+        self.build_brief(inside, project="app-a", kind="scout", base=None, worktree="current",
+                         agent="claude", model="model-scout", effort="medium", ok=False)
+        self.assertFalse(inside.exists())
+        printed = run([FML, "brief", "build", "--project", "app-a", "--kind", "scout"], env=self.env, cwd=self.home)
+        self.assertEqual(printed.returncode, 0, printed.stderr)
+        self.assertIn("<!-- FML-RULES-BEGIN v1", printed.stdout)
+
+    def test_project_less_scout_gets_global_rules_only_and_cannot_target_registered_projects(self):
+        brief = self.home / "state" / "briefs" / "research.md"
+        self.build_brief(brief, project=None, kind="scout", base=None, worktree="current",
+                         body="Survey public parser libraries.\n",
+                         agent="claude", model="model-scout", effort="medium")
+        text = brief.read_text(encoding="utf-8")
+        self.assertIn(self.global_rules.read_text(encoding="utf-8"), text)
+        self.assertIn("project-id: -", text)
+        cmd = (f"orca orchestration worker-start --environment local --spec-file {brief} "
+               "--worktree current --agent claude --model model-scout --effort medium")
+        self.allowed(self.bash(cmd))
+        self.denied(self.bash(cmd.replace("--worktree current", f"--worktree path:{self.proj_a}")))
+        brief.write_text(text.replace("Survey public parser libraries.", f"Inspect {self.proj_a}"), encoding="utf-8")
+        self.denied(self.bash(cmd))
+        self.build_brief(self.home / "state" / "briefs" / "x.md", project=None, kind="ship", base="main",
+                         agent="codex", model="model-ship", effort="high", ok=False)
+        self.build_brief(self.home / "state" / "briefs" / "y.md", project=None, kind="scout", base=None,
+                         worktree="current", repo=f"path:{self.proj_a}",
+                         agent="claude", model="model-scout", effort="medium", ok=False)
+
+    def test_unmigrated_home_rejects_stray_rules_file_and_embeds_captain_rules(self):
+        (self.home / "data" / "projects.md").unlink()
+        (self.home / "data" / "captain.md").write_text(
+            "# Captain preferences\n\n## Projects\n"
+            f"{self.proj_a} | local-only | off | clone A | app-a\n\n"
+            "## Brief include\nLegacy rule: never weaken assertions.\n",
+            encoding="utf-8",
+        )
+        brief = self.home / "state" / "briefs" / "legacy.md"
+        p = self.build_brief(brief, project="app-a", kind="ship", base="main", ok=False)
+        self.assertIn("migrated home", p.stderr)
+        self.global_rules.unlink()
+        self.build_brief(brief, project="app-a", kind="ship", base="main")
+        self.assertIn("Legacy rule: never weaken assertions.", brief.read_text(encoding="utf-8"))
+
+    def test_duplicate_registry_row_blocks_dispatch_but_not_read_only_commands(self):
+        pf = self.home / "data" / "projects.md"
+        pf.write_text(pf.read_text(encoding="utf-8").replace(
+            "## Projects\n", f"## Projects\n{self.proj_a}/ | local-only | off | dup\n"), encoding="utf-8")
+        self.allowed(self.bash(f"git -C {self.proj_a} status"))
+        self.denied(self.bash(f"touch {self.proj_a}/x"))
+        self.denied(self.bash(f"touch {self.proj_b}/x"))
+        self.build_brief(self.home / "state" / "briefs" / "d.md", project="app-a", kind="ship", base="main",
+                         agent="codex", model="model-ship", effort="high", ok=False)
 
 
 if __name__ == "__main__":

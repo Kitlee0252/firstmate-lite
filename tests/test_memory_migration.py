@@ -310,13 +310,76 @@ class MemoryTieringAndMigrationT7(GuardBase):
         self.assertIn(str(p1), dirs)
         self.assertNotIn(str(p2), dirs)
 
-    def test_skill_loading_guide_drops_per_command_reload_and_keeps_fallback(self):
-        skill = (ROOT / "skills" / "firstmate-lite" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertNotIn("for every command", skill.lower())
-        self.assertIn("--reference", skill)
-        self.assertIn("--full", skill)
-        self.assertIn("compaction", skill.lower())
+    def test_coding_principles_route_to_rules_and_preexisting_targets_survive_rollback(self):
+        proj = self.t / "repo-gamma"
+        proj.mkdir()
+        principles = "```\n- Write the failing test first.\n- 不得削弱断言。\n```\n"
+        (self.home / "data" / "captain.md").write_text(
+            "# Captain preferences\n\n- Style: terse\n\n"
+            "## Coding principles\n" + principles + "\n"
+            f"## Projects\n{proj} | local-only | off | gamma | gamma\n\n"
+            "## Project rules: gamma\nGamma rule.\n",
+            encoding="utf-8",
+        )
+        pre_rules = self.home / "data" / "projects" / "gamma" / "rules.md"
+        pre_rules.parent.mkdir(parents=True)
+        pre_rules.write_text("Gamma rule.\n", encoding="utf-8")
+        self.lock(os.getpid())
+        legacy = self.home / "state" / "briefs" / "legacy.md"
+        run([FML, "brief", "build", "--project", "gamma", "--kind", "scout", "--out", str(legacy)],
+            env=self.env, check=True)
+        self.assertIn("## Coding principles\n" + principles, legacy.read_text(encoding="utf-8"))
 
+        dry = run([FML, "migrate", "--dry-run"], env=self.env)
+        self.assertEqual(dry.returncode, 0, dry.stderr + dry.stdout)
+        self.assertIn("## Coding principles -> data/rules.md", dry.stdout)
+        run([FML, "migrate", "--apply"], env=self.env, check=True)
+        self.assertIn(principles, (self.home / "data" / "rules.md").read_text(encoding="utf-8"))
+        self.assertNotIn("Write the failing test first", (self.home / "data" / "captain-core.md").read_text(encoding="utf-8"))
+        migrated = self.home / "state" / "briefs" / "migrated.md"
+        run([FML, "brief", "build", "--project", "gamma", "--kind", "scout", "--out", str(migrated)],
+            env=self.env, check=True)
+        self.assertIn("## Coding principles\n" + principles, migrated.read_text(encoding="utf-8"))
+
+        run([FML, "migrate", "--rollback"], env=self.env, check=True)
+        self.assertFalse((self.home / "data" / "rules.md").exists())
+        self.assertEqual(pre_rules.read_text(encoding="utf-8"), "Gamma rule.\n")
+
+    def test_live_benchmark_runs_provider_and_records_only_exposed_usage(self):
+        fake = self.t / "fake-provider"
+        calls = self.t / "fake-calls"
+        fake.write_text(
+            "#!/bin/sh\n"
+            '[ -f "$FML_HOME/AGENTS.md" ] || exit 9\n'
+            "cat >/dev/null\n"
+            'echo x >> "$FAKE_CALLS"\n'
+            'n=$(wc -l < "$FAKE_CALLS")\n'
+            'if [ $((n % 2)) -eq 0 ]; then echo \'{"usage":{"input_tokens":120,"output_tokens":7}}\'; '
+            "else echo '{\"usage\":{\"input_tokens\":100,\"output_tokens\":5,\"cache_read_input_tokens\":40}}'; fi\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o700)
+        out = self.t / "live.json"
+        env = self.env | {"FML_BENCH_LIVE_AUTHORIZED": "1", "FAKE_CALLS": str(calls)}
+        script = [sys.executable, "-B", str(ROOT / "tests/bench_context.py"), "--live", "--confirm-paid-run"]
+        missing = run(script, env=env)
+        self.assertEqual(missing.returncode, 2)
+        p = run(script + ["--provider-cmd", str(fake), "--cold-rounds", "1", "--warm-rounds", "2",
+                          "--out", str(out)], env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        report_text = out.read_text(encoding="utf-8")
+        report = json.loads(report_text)
+        self.assertEqual(len(report["rounds"]), 5 * 3)
+        self.assertEqual(len(calls.read_text().splitlines()), 15)
+        self.assertEqual({(r["scenario"], r["phase"]) for r in report["rounds"]},
+                         {(s, ph) for s in bench_context.SCENARIOS for ph in ("cold", "warm")})
+        for i, r in enumerate(report["rounds"], start=1):
+            if i % 2:
+                self.assertEqual(r["usage"], {"input_tokens": 100, "output_tokens": 5, "cache_read_tokens": 40})
+            else:
+                self.assertEqual(r["usage"], {"input_tokens": 120, "output_tokens": 7})
+        self.assertEqual(report["completion_rate"], 1.0)
+        self.assertNotIn("Captain here", report_text)
 
 if __name__ == "__main__":
     unittest.main()

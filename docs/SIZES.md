@@ -7,21 +7,21 @@ Approx tokens = ASCII bytes / 4 + CJK characters x 1.3 (estimator, not a tokeniz
 | Contract | Bytes | ~Tokens |
 | --- | ---: | ---: |
 | Old prototype core (SKILL.md + AGENTS.md + CLAUDE.md) | 2,067 B | ~805 |
-| **firstmate-lite core** (`home/AGENTS.md` 3,481 B + `home/CLAUDE.md`) | 3,492 B | ~874 |
+| **firstmate-lite core** (`home/AGENTS.md` 3,496 B + `home/CLAUDE.md`) | 3,507 B | ~877 |
 | Firstmate `AGENTS.md` (baseline checkout) | 52,420 B | ~13,105 |
 | Old prototype skill description (1 skill, always visible) | 140 B | ~55 |
 | firstmate-lite skill descriptions (8 skills; always visible in the skill index) | 2,952 B | ~738 |
 
-New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,425 bytes larger than the prototype's core on purpose: the prototype kept its hard rules in reference files and injected them by hook; the lite core carries them inline so any harness enforces them without a hook.
+New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,440 bytes larger than the prototype's core on purpose: the prototype kept its hard rules in reference files and injected them by hook; the lite core carries them inline so any harness enforces them without a hook.
 
 ## On-demand load
 
 | Step | Bytes | ~Tokens |
 | --- | ---: | ---: |
 | Old prototype, first dispatch (core + global + dispatch + policies + delivery refs) | 15,033 B | ~5,941 |
-| **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 12,722 B | ~3,182 |
-| firstmate-lite playbook, all four files | 19,085 B | ~4,772 |
-| `/stow` (loaded only when invoked) | 2,974 B | ~744 |
+| **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 13,305 B | ~3,327 |
+| firstmate-lite playbook, all four files | 19,653 B | ~4,914 |
+| `/stow` (loaded only when invoked) | 2,992 B | ~748 |
 | `/bearings` (loaded only when invoked) | 1,857 B | ~465 |
 | `/ahoy` (loaded only when invoked) | 982 B | ~246 |
 | `/quiet` (loaded only when invoked) | 1,134 B | ~284 |
@@ -34,7 +34,7 @@ New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,425 bytes larger
 | Component | Bytes |
 | --- | ---: |
 | Old prototype `pm.py` + `ledger.py` + `upstream.py` (leases, sqlite, 5 hooks, modes) | 39,895 |
-| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `install.sh` + `upstream.py` (lock, rules, tiering, installer, upstream diff) | 161,285 |
+| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `install.sh` + `upstream.py` (lock, rules, tiering, installer, upstream diff) | 166,050 |
 
 ## Startup own-payload budget (<= 10,000 UTF-8 bytes, offline)
 
@@ -42,12 +42,12 @@ Deduplicated core (`home/AGENTS.md`; `home/CLAUDE.md` is `@AGENTS.md`) + 8 own s
 
 | Synthetic fixture | Layout | `fml context` | Own startup total | PR1 equiv total | <= 10,000 B |
 | --- | --- | ---: | ---: | ---: | --- |
-| `empty` | legacy | 785 B | 7,218 B | 7,069 B | PASS |
-| `short` | legacy | 1,108 B | 7,541 B | 7,540 B | PASS |
-| `long_cjk` | legacy | 3,098 B | 9,531 B | 23,476 B | PASS |
-| `long_cjk` | migrated | 3,085 B | 9,518 B | 23,476 B | PASS |
+| `empty` | legacy | 785 B | 7,233 B | 7,084 B | PASS |
+| `short` | legacy | 1,108 B | 7,556 B | 7,555 B | PASS |
+| `long_cjk` | legacy | 3,098 B | 9,546 B | 23,491 B | PASS |
+| `long_cjk` | migrated | 3,085 B | 9,533 B | 23,491 B | PASS |
 
-Static own floor: core (dedup) 3,481 B + 8 skill descriptions 2,952 B = 6,433 B. Real-model token benchmarks (`tests/bench_context.py --live`) are `UNTESTED` (no paid model budget authorized).
+Static own floor: core (dedup) 3,496 B + 8 skill descriptions 2,952 B = 6,448 B. Real-model token benchmarks (`tests/bench_context.py --live`) are `UNTESTED` (no paid model budget authorized).
 
 ## Measured first-turn tokens (prototype session, claude-opus-5-5, tools off)
 

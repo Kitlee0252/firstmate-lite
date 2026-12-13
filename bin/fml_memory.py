@@ -23,7 +23,7 @@ MODES_META_BUDGET = 220
 HELD, OPEN = "## Held for captain", "## Open work"
 KEY_RE = r"[a-zA-Z0-9][a-zA-Z0-9._-]*"
 PROJECT_RULES_HEADING = re.compile(r"^## Project rules:\s*(.+?)\s*$")
-CAPTAIN_MANAGED_SECTIONS = {"## Projects", "## Read access", "## Dispatch", "## Brief include"}
+CAPTAIN_MANAGED_SECTIONS = {"## Projects", "## Read access", "## Dispatch", "## Brief include", "## Coding principles"}
 
 
 def sha256_bytes(raw):
@@ -264,6 +264,7 @@ def _parse_captain_for_migration(cap_text, fml_rules):
     read_access = []
     dispatch_rows = []
     brief_include = []
+    standing_sections = []
     project_rules = {}  # query -> list[str]
 
     sect = None
@@ -280,6 +281,8 @@ def _parse_captain_for_migration(cap_text, fml_rules):
             sect = line
             if sect not in CAPTAIN_MANAGED_SECTIONS:
                 core_lines.append(line)
+            elif sect[3:] in fml_rules.STANDING_RULE_SECTIONS and sect not in standing_sections:
+                standing_sections.append(sect)
             continue
 
         if sect == "PROJECT_RULES" and cur_proj_rule_key is not None:
@@ -299,6 +302,8 @@ def _parse_captain_for_migration(cap_text, fml_rules):
         elif sect == "## Brief include":
             if line.strip() and not line.strip().startswith("<!--"):
                 brief_include.append(line)
+        elif sect in CAPTAIN_MANAGED_SECTIONS:
+            pass
         else:
             core_lines.append(line)
 
@@ -365,6 +370,8 @@ def _parse_captain_for_migration(cap_text, fml_rules):
         "read_access": read_access,
         "dispatch": dispatch_rows,
         "brief_include": brief_include,
+        "standing_sections": standing_sections,
+        "global_rules": fml_rules.standing_rules_text(cap_text),
         "project_rules": resolved_proj_rules,
     }
 
@@ -413,8 +420,13 @@ def plan_migration(data_dir, state_dir, fml_rules):
         proj_lines += ["", "## Dispatch"] + parsed["dispatch"]
     planned_files["projects.md"] = ("\n".join(proj_lines) + "\n").encode("utf-8")
 
-    if parsed["brief_include"]:
-        planned_files["rules.md"] = ("\n".join(parsed["brief_include"]) + "\n").encode("utf-8")
+    routing = []
+    if parsed["global_rules"]:
+        planned_files["rules.md"] = parsed["global_rules"].encode("utf-8")
+        if parsed["brief_include"]:
+            routing.append("data/captain.md ## Brief include -> data/rules.md")
+        routing += [f"data/captain.md {h} -> data/rules.md (verbatim, embedded in every brief)"
+                    for h in parsed["standing_sections"]]
 
     # Detect conflicts with existing files
     manifest_path = data_dir / ".fml-migration.json"
@@ -463,11 +475,13 @@ def plan_migration(data_dir, state_dir, fml_rules):
         "planned_files": planned_files,
         "project_slugs": slug_map,
         "conflicts": conflicts,
+        "routing": routing,
         "already_migrated": already_migrated,
         "preserved": preserved,
         "counts": {
             "projects": len(parsed["projects"]),
             "global_rules_lines": len(parsed["brief_include"]),
+            "standing_rule_sections": len(parsed["standing_sections"]),
             "project_rules_files": len(parsed["project_rules"]),
             "dispatch_routes": len(parsed["dispatch"]),
             "read_access_dirs": len(parsed["read_access"]),
@@ -522,6 +536,7 @@ def apply_migration(data_dir, state_dir, fml_rules):
     data_dir = Path(data_dir)
     state_dir = Path(state_dir)
     backup_dir = _create_private_backup(data_dir, state_dir)
+    preexisting = sorted(rel for rel in plan["planned_files"] if (data_dir / rel).exists())
 
     staging = Path(tempfile.mkdtemp(prefix=".migrate-staging-", dir=str(state_dir)))
     os.chmod(staging, 0o700)
@@ -563,6 +578,7 @@ def apply_migration(data_dir, state_dir, fml_rules):
             "source_sha256": cap_before,
             "project_slugs": plan["project_slugs"],
             "managed_files": {rel: sha256_bytes(content) for rel, content in plan["planned_files"].items()},
+            "preexisting_files": preexisting,
             "counts": plan["counts"],
         }
         _atomic_write_bytes(
@@ -620,9 +636,10 @@ def rollback_migration(data_dir, state_dir, backup_arg=None, force=False):
 
     kept = []
     removed = []
+    preexisting = set(manifest.get("preexisting_files", []))
     for rel, expected_sha in manifest.get("managed_files", {}).items():
         target = data_dir / rel
-        if not target.exists():
+        if not target.exists() or rel in preexisting:
             continue
         if force or sha256_file(target) == expected_sha:
             target.unlink()
@@ -659,6 +676,9 @@ def format_dry_run(plan):
     ]
     for rel, content in sorted(plan["planned_files"].items()):
         lines.append(f"  - data/{rel}: {len(content)} B sha256={sha256_bytes(content)}")
+    if plan["routing"]:
+        lines.append("mandatory rule routing:")
+        lines += [f"  - {r}" for r in plan["routing"]]
     lines.append("preserved (never deleted):")
     for rel, info in sorted(plan["preserved"].items()):
         lines.append(f"  - {rel}: {info['bytes']} B sha256={info['sha256']}")

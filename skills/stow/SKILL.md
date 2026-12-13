@@ -11,7 +11,7 @@ Leave the next session a compact current map, not a journal. Write only to the h
 2. **Route each item to its single owner** (never dual-write between legacy `data/captain.md` and Tier1 files; never write private memory into a project repo):
    - Core preferences and working style -> `data/captain-core.md` (when migrated, keep compact <= 1,500 B for Tier0 budget; else `data/captain.md`).
    - Project mapping, delivery policy, `yolo`, `## Dispatch`, `## Read access` -> `data/projects.md` (sole authority when present; else `data/captain.md`).
-   - Mandatory global worker rules -> `data/rules.md` (Tier1, never truncated by Tier0 budget); per-project mandatory rules -> `data/projects/<id>/rules.md`; per-project non-mandatory knowledge -> `data/projects/<id>/memory.md`.
+   - Mandatory global worker rules -> `data/rules.md` (unmigrated: captain.md `## Brief include`/`## Coding principles`); per-project mandatory rules -> `data/projects/<id>/rules.md`; other per-project knowledge -> `data/projects/<id>/memory.md`.
    - Held decisions and open work -> `data/backlog.md` (`## Held for captain`: what is blocked, options, recommendation, last-checked date; `## Open work`: id, project, owner, next step). File only what this session is holding; never reconcile against repo or PR reality here (that is `/bearings`).
    - Operational facts of this home -> `data/learnings.md` (Tier1 on-demand), marked `<!--a:YYYY-MM-DD-->` (aging: re-prove within 30 days) or `<!--p:YYYY-MM-DD-->` (perishable, 7 days: name the expiry condition).
    - Task notes -> the backlog item; findings -> the scout report; facts useful to every contributor of one project -> tell the captain, a deliberate human edit of that project's AGENTS.md, not yours.
