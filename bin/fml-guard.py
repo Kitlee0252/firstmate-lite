@@ -12,8 +12,7 @@ Run through `fml` (`fml hook <event>`, and the home watcher `fml` starts at laun
   ensure             start the home watcher unless it is already running (called by fml at launch)
   watch              the home watcher: wake the supervisor's Orca terminal about stalled workers
 
-Env: FML_HOME (home dir), FML_HOLDS_LOCK (1 when fml found the lock holder in this process's
-ancestry), FML_SUP_PID, ORCA_TERMINAL_HANDLE, FML_WATCH_TICK / FML_STALL_SECS (watcher timing).
+Env: FML_HOME (home dir), FML_SUP_PID, ORCA_TERMINAL_HANDLE, FML_WATCH_TICK / FML_STALL_SECS (watcher timing).
 """
 import argparse
 import fcntl
@@ -152,9 +151,9 @@ def codex_server(args):
 
 
 def process_field(pid, field):
-    result = subprocess.run(["ps", "-ww", "-o", field, "-p", str(pid)],
+    result = subprocess.run(["/bin/ps", "-ww", "-o", field, "-p", str(pid)],
                             capture_output=True, text=True, errors="replace")
-    if not result.stdout.strip():
+    if result.returncode or not result.stdout.strip():
         raise ValueError("cannot verify session ancestry")
     return result.stdout.strip()
 
@@ -197,22 +196,59 @@ def session_start():
     return ""
 
 
-def holds_lock():
-    v = os.environ.get("FML_HOLDS_LOCK")
-    if v is not None:
-        return v == "1"
-    lp = lock_pid()
-    if not alive(lp):
+def seatbelt_owner(*, require_ancestor=True):
+    """Seatbelt can deny ps and signal probes but permit kernel PID/PPID reads."""
+    if sys.platform != "darwin" or os.environ.get("CODEX_SANDBOX") != "seatbelt":
         return False
-    a, n = os.getpid(), 0
-    while a and a > 1 and n < 12:
-        if a == lp:
-            return True
-        try:
-            a = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(a)], capture_output=True, text=True).stdout.strip() or 0)
-        except ValueError:
+    import ctypes
+    import struct
+
+    try:
+        owner = lock_pid()
+        if not owner or owner <= 1:
             return False
-        n += 1
+        record = LOCK.read_bytes()
+        field, harness, claimed = record.split()
+        if int(field) != owner or (require_ancestor and harness != b"codex"):
+            return False
+        # Darwin <sys/proc_info.h>: PROC_PIDTBSDINFO = 3, struct proc_bsdinfo.
+        # Use only the kernel's live process tree, never a caller-supplied PID or token.
+        info = struct.Struct("=12I48s6I2Q")
+        buf = ctypes.create_string_buffer(info.size)
+        query = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+        query.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+        pid = os.getppid() if require_ancestor else owner
+        for _ in range(12):
+            if pid <= 1 or query(pid, 3, 0, buf, info.size) != info.size:
+                return False
+            flags, status, _exit, actual, parent, *_, started, _usec = info.unpack(buf)
+            if actual != pid or flags & 4 or status == 5:  # PROC_FLAG_INEXIT or SZOMB
+                return False
+            if pid == owner:
+                return started <= int(claimed) and LOCK.read_bytes() == record
+            pid = parent
+    except (OSError, AttributeError, ValueError, OverflowError):
+        return False
+    return False
+
+
+def holds_lock():
+    owner = lock_pid()
+    if not owner or owner <= 1:
+        return False
+    try:
+        os.kill(owner, 0)
+        pid = os.getppid()
+        for _ in range(12):
+            if pid <= 1:
+                return False
+            if pid == owner:
+                return lock_pid() == owner
+            pid = int(process_field(pid, "ppid="))
+    except (PermissionError, ValueError):
+        return seatbelt_owner()
+    except (OSError, OverflowError):
+        return False
     return False
 
 
@@ -650,6 +686,8 @@ def pending():
 
 def records(args):
     verb, *rest = args
+    if (verb != "inbox" or rest[:1] == ["reply"]) and not holds_lock():
+        deny("this session does not hold the supervisor lock")
     if verb == "inbox":
         if rest in (["list"], ["receipts"]):
             files = pending() if rest == ["list"] else sorted(INBOX.glob("*.reply"))
@@ -735,7 +773,7 @@ def posttool(payload):
     """Every worker-start leaves a backlog line, written by code, before the model can forget."""
     inp = payload.get("tool_input") or {}
     cmd = inp.get("command", "") if isinstance(inp.get("command", ""), str) else ""
-    if "orchestration" not in cmd or "worker-start" not in cmd:
+    if "orchestration" not in cmd or "worker-start" not in cmd or not holds_lock():
         return
     resp = json.dumps(payload.get("tool_response", ""))  # real output is `dispatchId=ctx_.. taskId=..`; --json output is JSON
     ids = {k: (re.search(k + r"\W{0,6}([A-Za-z][A-Za-z0-9_]+)", resp) or [None, ""])[1] for k in ("dispatchId", "taskId", "runId")}
@@ -911,6 +949,10 @@ def ensure(sup=None):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "holds-lock":
+        sys.exit(0 if holds_lock() else 1)
+    if cmd == "owner-alive":
+        sys.exit(0 if seatbelt_owner(require_ancestor=False) else 1)
     if cmd == "acquire":
         try:
             print(acquire(int(argv[2]), argv[3], argv[4] == "1"))

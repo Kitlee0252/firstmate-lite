@@ -32,7 +32,10 @@ LOCK="$STATE/session.lock"
 die() { printf 'fml: %s\n' "$*" >&2; exit "${CODE:-1}"; }
 
 lock_pid() { [ -f "$LOCK" ] && [ ! -L "$LOCK" ] && awk '$1 ~ /^[1-9][0-9]*$/ {print $1} {exit}' "$LOCK"; }
-pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+pid_alive() {
+  [ -n "${1:-}" ] || return 1
+  kill -0 "$1" 2>/dev/null || { [ "${CODEX_SANDBOX:-}" = seatbelt ] && guard owner-alive; }
+}
 
 cmd_lock() {
   case "${1:-status}" in
@@ -100,28 +103,12 @@ section() { # print a "## heading" block of a file, without its trailing blank l
   awk -v h="$2" '/^## /{p=($0==h)} p' "$1" 2>/dev/null
 }
 
-# Is the lock holder this process or one of its ancestors? (hook/Bash-tool children of the session)
-holds_lock() {
-  # Seatbelt denies ps and kill -0. Context hint only; the guard still verifies ancestry.
-  if [ "${CODEX_SANDBOX:-}" = seatbelt ] && [ -n "${FML_CODEX_LOCK:-}" ]; then
-    [ -f "$LOCK" ] && [ "$(cat "$LOCK")" = "$FML_CODEX_LOCK" ]
-    return
-  fi
-  p=$(lock_pid); pid_alive "$p" || return 1
-  a=$$; n=0
-  while [ -n "$a" ] && [ "$a" -gt 1 ] && [ "$n" -lt 12 ]; do
-    [ "$a" = "$p" ] && return 0
-    a=$(ps -o ppid= -p "$a" 2>/dev/null | tr -d ' '); n=$((n + 1))
-  done
-  return 1
-}
-
 session_line() {
   why="no verified supervisor lock"
-  if [ "${1:-}" = --hook ] && ! holds_lock; then
+  if [ "${1:-}" = --hook ] && ! guard holds-lock; then
     why=$(guard session-start) || why="no verified supervisor lock: acquisition failed"
   fi
-  if holds_lock; then echo "--- SESSION: holds the supervisor lock (pid $(lock_pid))"; return; fi
+  if guard holds-lock; then echo "--- SESSION: holds the supervisor lock (pid $(lock_pid))"; return; fi
   if pid_alive "$(lock_pid)"; then who="another supervisor (pid $(lock_pid)) holds the lock for this home"
   else who="${why:-no verified supervisor lock}"; fi
   echo "--- SESSION: READ-ONLY ($who). No dispatch, steering, landing or cleanup here. Answer from records only. Use the holder or start a fresh session in the home with trusted hooks."
@@ -185,8 +172,7 @@ launch() {
   refresh_contract
   [ "$harness" = claude ] && sync_read_access
   command -v python3 >/dev/null 2>&1 || CODE=127 die "python3 is required to take the session lock"
-  stamp=$(guard acquire "$$" "$harness" "$force") || exit $?
-  [ "$harness" = codex ] && export FML_CODEX_LOCK="$stamp"
+  guard acquire "$$" "$harness" "$force" >/dev/null || exit $?
   cd "$HOME_DIR" || die "cannot enter $HOME_DIR"
   FML_SUP_PID=$$ guard ensure >/dev/null 2>&1 || true # stall watcher: needs no help from the model
   exec "$cmd" "$@" # exec keeps this PID, so the lock names the live session
@@ -196,13 +182,7 @@ case "${1:-}" in
   context) shift; cmd_context "$@" ;;
   lock) shift; cmd_lock "$@" ;;
   home) echo "$HOME_DIR" ;;
-  hold|answer|inbox)
-    case "$1:${2:-}" in
-      inbox:list|inbox:receipts|inbox:note) ;;
-      *) holds_lock || die "this session does not hold the supervisor lock" ;;
-    esac
-    guard "$@" ;;
-  verify|hook|ensure|watch) guard "$@" ;;
+  hold|answer|inbox|verify|hook|ensure|watch) guard "$@" ;;
   allow-edit) shift; case "$#:${1:-}" in 1:/*) ;; *) die "usage: fml allow-edit <absolute path>" ;; esac
     mkdir -p "$HOME_DIR" && echo "$1" >> "$HOME_DIR/.fml-exceptions" && echo "supervisor may edit $1 (listed in $HOME_DIR/.fml-exceptions)" ;;
   -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;

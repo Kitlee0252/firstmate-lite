@@ -168,7 +168,16 @@ class Pretool(GuardBase):
 
     def test_seatbelt_context_hint_never_authorizes_a_hook(self):
         self.lock(self.sleeper.pid)
-        self.env.update(CODEX_SANDBOX="seatbelt", FML_CODEX_LOCK=(self.home / "state/session.lock").read_text().strip())
+        self.env.update(CODEX_SANDBOX="seatbelt", FML_HOLDS_LOCK="1",
+                        FML_CODEX_LOCK=(self.home / "state/session.lock").read_text().strip())
+        self.denied(self.bash("orca orchestration worker-start --help"), "supervisor lock")
+
+    def test_a_path_override_cannot_forge_the_parent_pid(self):
+        self.lock(self.sleeper.pid)
+        ps = self.t / "ps"
+        ps.write_text(f"#!/bin/sh\necho {self.sleeper.pid}\n")
+        ps.chmod(0o755)
+        self.env["PATH"] = f"{self.t}:{self.env['PATH']}"
         self.denied(self.bash("orca orchestration worker-start --help"), "supervisor lock")
 
     def test_codex_quoted_redirects_and_patch_moves(self):
@@ -232,12 +241,14 @@ class Records(GuardBase):
         self.assertIn("merge fm/calc-add please", log[0])
 
     def test_codex_bash_result_is_a_string(self):
+        self.lock(os.getpid())
         payload = {"tool_name": "Bash", "tool_input": {"command": "orca orchestration worker-start --json"},
                    "tool_response": '{"ok":true,"result":{"dispatchId":"ctx_a","taskId":"task_b","runId":"run_c"}}\n'}
         self.allowed(self.hook("posttool", payload))
         self.assertIn("run_c / task_b / ctx_a", (self.home / "data/backlog.md").read_text())
 
     def test_worker_start_is_recorded_in_the_backlog_once(self):
+        self.lock(os.getpid())
         out = json.dumps({"ok": True, "result": {"runId": "run_1", "taskId": "task_2", "dispatchId": "ctx_3"}})
         payload = {"tool_name": "Bash", "tool_input": {"command": "orca orchestration worker-start --spec-file b.md --json"},
                    "tool_response": {"stdout": out, "stderr": ""}}
@@ -401,16 +412,16 @@ class HomeWatcher(GuardBase):
         self.assertEqual(pf.read_text().split(), first)  # idempotent: the backstop hook never doubles it
         os.kill(int(first[0]), 15)  # the watcher died: the Stop/SessionStart hook brings it back
         self.assertTrue(self.wait_for(lambda: not self._alive(first[0])))
-        p = self.hook("stop", {}, env={**self.env, "FML_HOLDS_LOCK": "1"})
+        self.lock(os.getpid())  # the real ancestor of the Stop hook
+        p = self.hook("stop", {})
         self.assertEqual(p.returncode, 0, p.stderr)
         again = pf.read_text().split()
         self.assertNotEqual(again[0], first[0])
-        self.sleeper.kill()  # the session ends: the watcher exits by itself
-        self.sleeper.wait()
+        (self.home / "state/session.lock").unlink()  # ownership ends
         self.assertTrue(self.wait_for(lambda: not self._alive(again[0])))
 
     def test_the_backstop_does_nothing_for_a_session_without_the_lock(self):
-        p = self.hook("sessionstart", {}, env={**self.env, "FML_HOLDS_LOCK": "0"})
+        p = self.hook("sessionstart", {})
         self.assertEqual(p.returncode, 0)
         self.assertFalse((self.home / "state" / "watch.pid").exists())
 

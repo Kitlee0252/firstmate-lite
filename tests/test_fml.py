@@ -71,17 +71,12 @@ class Fml(unittest.TestCase):
         p = self.fml("codex")
         self.assertEqual(p.stdout.splitlines()[0], "w=")  # not leaked to codex
 
-    def test_codex_sandbox_context_tracks_only_the_launch_lock(self):
-        # Seatbelt denies ps and kill -0. Run in a child that cannot walk the process tree.
-        tools = self.stub.parent / "tools"
-        tools.mkdir()
-        (tools / "ps").write_text("#!/bin/sh\nexit 1\n")
-        (tools / "ps").chmod(0o755)
+    def test_codex_context_tracks_only_the_launch_lock(self):
         self.stub.write_text(
             '#!/bin/sh\nexport CODEX_SANDBOX=seatbelt\n'
             'fml context | head -2\necho "1 codex 1" > state/session.lock\nfml context | head -2\n'
         )
-        p = self.fml("codex", env={**self.env, "PATH": f"{tools}:{FML.parent}:{os.environ['PATH']}"})
+        p = self.fml("codex", env={**self.env, "PATH": f"{FML.parent}:{os.environ['PATH']}"})
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("SESSION: holds the supervisor lock", p.stdout.splitlines()[1])
         self.assertIn("SESSION: READ-ONLY", p.stdout.splitlines()[3])
