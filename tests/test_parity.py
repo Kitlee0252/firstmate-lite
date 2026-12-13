@@ -155,6 +155,15 @@ class Parity(GuardBase):
         brief.write_text(brief.read_text() + "Always test.\n")
         self.denied(self.bash(start), "model-x")
         self.allowed(self.bash(start + " --model model-x --effort high"))
+        brief.write_text(f"  ship\n{self.proj}\nlocal-only\nNever address the captain.\nAlways test.\n")
+        self.denied(self.bash(start), "model-x")
+        self.allowed(self.bash(start + " --model model-x --effort high"))
+
+    def test_steering_send_that_starts_with_ship_is_not_a_brief(self):
+        self.lock(os.getpid())
+        steer = "orca orchestration send --to dispatch:ctx_a --body 'Ship only the parser fix; drop the CLI change.'"
+        self.allowed(self.bash(steer))
+        self.denied(self.bash(steer.replace("send", "send --subject promote")), "ship brief")
 
     def test_local_landing_requires_approved_exact_head_and_durable_proof(self):
         def git(*args):

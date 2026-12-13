@@ -215,7 +215,7 @@ def brief_gate(text, tokens):
     routes = list(section("Dispatch"))
     if not routes or "worker-start" not in tokens:
         return
-    kind = re.search(r"^(ship|scout)\b", text, re.M | re.I)
+    kind = re.search(r"^[ \t]*(ship|scout)\b", text, re.M | re.I)
     if not kind:
         deny("Dispatch rules need a ship or scout line")
     for route in routes:
@@ -393,10 +393,11 @@ def check_bash(cmd, cwd):
             if orch in ("worker-start", "send", "reply", "dispatch", "task-create", "gate-resolve"):
                 text = brief_text(t, eff)
                 ship = re.search(r"^[ \t]*ship\b", text, re.M | re.I)
-                if orch == "send" and ("--subject=promote" in t or ("--subject", "promote") in zip(t, t[1:])) and not ship:
+                promote = orch == "send" and ("--subject=promote" in t or ("--subject", "promote") in zip(t, t[1:]))
+                if promote and not ship:
                     deny("promotion needs a ship brief")
                 if (orch in ("worker-start", "task-create") and "--task" not in t or
-                        orch in ("send", "dispatch", "worker-start") and ship):
+                        orch in ("dispatch", "worker-start") and ship or promote):
                     brief_gate(text, t)
                 landing_gate(text)
         if head == "git" or (head in ("gh", "gh-axi") and GH_MUTATING.search(rest)):
