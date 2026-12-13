@@ -52,7 +52,7 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
   安装器保留手改规则，不改用户级 Codex 配置。
 - `fml status` 只读查询已记录的 Run 和已验证绑定的当前 Run，覆盖不完整时保留任务。
   只有 `supervision=managed` 才预期自动唤醒，其他模式需明确授权人工监督，在下次交互推进。
-  通过 `fml cli` 查看会话选定的程序路径，Linux 外部终端禁止执行裸 `orca`。
+  通过 `fml cli` 查看会话选定的程序路径；裸 `orca` 解析到同一路径时直接使用以保留只读授权，不一致时 `fml context` 提示能力降级，改用带引号的路径并接受审批。Linux 外部终端禁止执行裸 `orca`。
   监听默认每 60 秒检查一次，仅有可靠证据表明停滞达到 600 秒才提示，连续两次同类查询失败只通知一次。
 - Claude 和 Codex 的钩子强制规则（[实测范围](TESTS.md#live-codex-verification)）：无锁会话不能派发/指挥/落地/清理；主管不能编辑项目或自己的合约文件（例外只能由船长自己运行 `! fml allow-edit <绝对路径>`）；主管不能运行改变状态的 git/gh；落地指令（单行 `Land ...`）实时执行 `fml verify ready` 核验准确提交与绿灯状态，离席（`state/afk.md` 存在）时拒绝 `local-only` 落地但放行绿灯 PR 供主管按离席原话判断；钩子不解析或扫描船长原话和简报文本（不写 `state/captain-log.md`），是否构成明确批准由主管按硬规则 2 判断（与原版 Firstmate 一致）；每次 `worker-start` 由钩子写入 `data/backlog.md`；钩子拒绝自动删除工作树。
   交付证据与释放顺序见 [保留与释放](../skills/firstmate-lite/references/landing.md#retention-and-release)。

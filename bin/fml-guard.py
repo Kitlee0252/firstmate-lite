@@ -50,6 +50,8 @@ GIT_MUTATING = {
     "cherry-pick", "revert", "apply", "am", "clean", "restore", "pull", "branch", "worktree", "commit-tree", "update-ref",
 }
 GH_MUTATING = re.compile(r"\bpr\s+(merge|create|close|edit|ready|review|reopen)\b|\brelease\s+create\b|\bapi\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE)", re.I)
+ORCA_COMMANDS = {"orchestration", "worktree", "workspace", "terminal", "agent", "account", "automations",
+                 "repo", "reference", "project"}
 FS_MUTATING = {"rm", "mv", "cp", "mkdir", "rmdir", "touch", "chmod", "chown", "ln", "install", "tee", "truncate", "dd", "patch", "rsync"}
 TMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 
@@ -780,6 +782,28 @@ def cleanup_candidate(task):
     print("delivery candidate only; cleanup_deferred: ownership_race_unresolved")
 
 
+def checkouts():
+    out = []
+    for project, _ in projects():
+        out.append(project)
+        try:
+            proc = subprocess.run(["git", "-C", project, "worktree", "list", "--porcelain"],
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        out += [real(line[9:]) for line in proc.stdout.splitlines() if line.startswith("worktree ")]
+    return out
+
+
+def touches_checkout(word, cwd):
+    glob = re.search(r"[*?[]", word)
+    literal = word[:glob.start()] if glob else word
+    p = real(literal or ".", cwd)
+    partial = bool(glob) and literal and not literal.endswith("/")
+    base = os.path.dirname(p) if partial else p
+    return any(under(base, c) or under(c, base) and (not partial or c.startswith(p)) for c in checkouts())
+
+
 def check_bash(cmd, cwd):
     locked = holds_lock()
     eff = cwd
@@ -799,6 +823,10 @@ def check_bash(cmd, cwd):
             t = t[1:]
         if not t:
             continue
+        if t[0].startswith(("$(", "`")):
+            close = ")" if t[0].startswith("$(") else "`"
+            end = next((i for i, w in enumerate(t) if w.endswith(close) and (i or len(w) > 2)), 0)
+            t = [" ".join(t[:end + 1])] + t[end + 1:]
         head = os.path.basename(t[0])
         if head in SHELL_RUNNERS and len(t) >= 3 and re.fullmatch("-[a-z]*c", t[1]):
             check_bash(t[2], eff)
@@ -816,7 +844,8 @@ def check_bash(cmd, cwd):
             deny("the supervisor's edit exceptions and managed-file records are the captain's to change.")
         orch = None
         is_cli = (head.lower() in {"orca", "orca-dev", "orca-ide", "orca.exe", "orca.cmd"}
-                  or t[0] in ("$(fml cli)", "$ORCA_CLI_COMMAND", "${ORCA_CLI_COMMAND}")
+                  or t[0] in ("$(fml cli)", "`fml cli`", "$ORCA_CLI_COMMAND", "${ORCA_CLI_COMMAND}")
+                  or t[0].startswith(("$", "`")) and bool(ORCA_COMMANDS.intersection(t[1:]))
                   or CLI and real(shutil.which(t[0]) or t[0], eff) == CLI)
         if is_cli:
             if (len(t) > 1 and t[1].startswith("-") and t[1] not in ("--help", "--version")
@@ -906,6 +935,8 @@ def check_bash(cmd, cwd):
                 deny(f"hard rule 1: {w} is inside a project clone; the supervisor never edits projects. Dispatch an Orca worker.")
             if under(p, str(HOME)):
                 deny(f"{w} is part of the supervisor's own contract, not its data/ or state/; change it through the repo, not the session.")
+            if head in ("rm", "rmdir", "mv") and touches_checkout(w, eff):
+                deny("hard rule 3: do not remove a checkout or bypass Orca registration")
         if not writes and head in ("sed", "perl") and any(under(real(a, eff), pr) for a in t[1:] if not a.startswith("-") for pr in protected) and any(re.match(r"-[a-zA-Z]*i", a) for a in t[1:]):
             deny("hard rule 1: in-place edit of a project file.")
 
@@ -1230,7 +1261,7 @@ def print_mode():
     print(f"supervision={mode}" + ("" if mode == "managed" else
           " manual only; no automatic wake. Use fml status at next interaction."))
     if not CLI or linux_external() or real(shutil.which("orca") or "/") != CLI:
-        print("Orca read grants unavailable for this path; use fml cli and retain approvals.")
+        print("capability downgrade: bare orca is not the selected CLI; use the quoted fml cli path and keep approvals.")
 
 
 def age_seconds(text):

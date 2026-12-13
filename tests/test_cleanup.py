@@ -149,6 +149,10 @@ esac
         self.check(True)
         self.denied(self.bash(f"rm -rf '{self.wt}'"))
         self.denied(self.bash(f"git worktree remove '{self.wt}'"))
+        for target in (self.t, f"{self.t}/scr*", f"{self.wt}/new", f"{self.wt}/*"):
+            for verb in ("rm -rf", "rmdir", "mv"):
+                self.denied(self.bash(f"{verb} {target} /tmp/elsewhere" if verb == "mv" else f"{verb} {target}"))
+        self.allowed(self.bash(f"rm -f {self.t}/calls*"))
         self.git("checkout", "--detach", "-q", wt=True)
         self.check()
 

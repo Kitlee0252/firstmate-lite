@@ -37,7 +37,8 @@ The optional status button uses the checkout containing `orca-plugin/fml-button`
 
 `fml cli` prints the single selected executable.
 The selection order is a nonempty `ORCA_CLI_COMMAND`, development `orca-dev`, external Linux `orca-ide`, then `orca`.
-Use the exact quoted path with spaces intact.
+Call bare `orca` when it resolves to that path, so the static read grants still apply.
+Otherwise `fml context` reports a capability downgrade; use the exact quoted path with spaces intact and expect approvals.
 Failure does not select a different build.
 Static read permissions remain limited to existing commands and do not automatically extend to custom executables.
 Windows is outside the supported launcher platforms.

@@ -110,8 +110,8 @@ man_set() { # $1 key, $2 hash (empty hash removes the key); drops the file when 
 # Hashes of earlier installer copies that count as "unmodified" for a managed file.
 OLD_agents="894bf9802f6c3d6abe108339e5a13b2f16e0e5e80d5b41d7af6fecd7821df5a4"
 OLD_rules="748d97392543b4e527b6439b791bcfd0b8a7926e32f39537da79e69f50ad8a54"
-OLD_settings_json="d547bdb50c7fd3858c8f2a6ce5a5d9a0d7acae509040d5f8f816236f8a074033 c3a284d952b7283cb9110cf4500158cc026802dc0b10d82b719778360e833965 c4b5fb21c60a116f6da9bcbdeb793409bc05659a88aab8e76ebee91e2f7a9406 31a6a2a60da607cbc3039f8b337011c459044487b9ccbda98eb5568978a514c4 e2ad8c0dd22974f1d7f8451b5519067afd9475c6d932f9d03eaa143671bab6ff"
-OLD_hooks_json="e61f9d0d895064a1fcf53270fd129655ad6e8eb1366f77d5fd7a44a22bddf041 92712c0f34a1dff1b54d63f9b4ae164de4ceee4c97d8768d51c45faa4b970f2c"
+OLD_settings_json="c3a284d952b7283cb9110cf4500158cc026802dc0b10d82b719778360e833965 c4b5fb21c60a116f6da9bcbdeb793409bc05659a88aab8e76ebee91e2f7a9406 31a6a2a60da607cbc3039f8b337011c459044487b9ccbda98eb5568978a514c4 e2ad8c0dd22974f1d7f8451b5519067afd9475c6d932f9d03eaa143671bab6ff"
+OLD_hooks_json="92712c0f34a1dff1b54d63f9b4ae164de4ceee4c97d8768d51c45faa4b970f2c"
 
 sync_managed() { # $1 source, $2 dest, $3 manifest key, $4 previously shipped hashes
   s=$1; d=$2; k=$3; sh=$(hash_of "$s")

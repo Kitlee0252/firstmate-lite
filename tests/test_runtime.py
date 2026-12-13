@@ -109,11 +109,13 @@ esac
         alias = self.t / "other"
         alias.symlink_to(self.cli)
         for prog in ("orca", "Orca", "orca-dev", "orca-ide", f'"{self.cli}"', str(alias),
-                     '"$ORCA_CLI_COMMAND"', '"$(fml cli)"', "command orca", "env X=1 orca", "/unknown/orca"):
+                     '"$ORCA_CLI_COMMAND"', '"$(fml cli)"', "$(fml cli)", "`fml cli`", 'O="$(fml cli)"; "$O"',
+                     "O=$(fml cli); $O", "command orca", "env X=1 orca", "/unknown/orca"):
             self.denied(self.bash(prog + " orchestration worker-start --task t"), "supervisor lock")
         self.lock(os.getpid())
         for prog in ("orca", "Orca", "orca-dev", "orca-ide", f'"{self.cli}"', str(alias),
-                     '"$ORCA_CLI_COMMAND"', '"$(fml cli)"', "command orca", "env X=1 orca", "/unknown/orca"):
+                     '"$ORCA_CLI_COMMAND"', '"$(fml cli)"', "$(fml cli)", "`fml cli`", 'O="$(fml cli)"; "$O"',
+                     "O=$(fml cli); $O", "command orca", "env X=1 orca", "/unknown/orca"):
             for op in ("worktree rm --worktree current", "workspace cleanup run", "worktree rm --delete-branch"):
                 self.denied(self.bash(prog + " " + op))
             self.denied(self.bash(prog + " orchestration worker-start --spec 'ship'"))
@@ -121,6 +123,12 @@ esac
         self.denied(self.bash("/unknown/orca status --json"))
         self.allowed(self.bash(f'"{self.cli}" status --json'))
         self.denied(self.bash("orca --environment local worktree rm --worktree current"))
+
+    def test_read_grant_downgrade_only_when_bare_orca_differs(self):
+        self.env["ORCA_CLI_COMMAND"] = str(self.bin / "orca")
+        self.assertNotIn("capability downgrade", run([FML, "context"], env=self.env).stdout)
+        self.env["ORCA_CLI_COMMAND"] = str(self.cli)
+        self.assertIn("capability downgrade", run([FML, "context"], env=self.env).stdout)
 
     def test_reject_wrapper_cleanup_and_shared_launcher(self):
         self.lock(os.getpid())

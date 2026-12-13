@@ -277,8 +277,7 @@ class Install(unittest.TestCase):
         self.assertFalse((self.fmhome / ".codex/config.toml").exists())
 
     def test_untracked_previous_managed_files_keep_read_grants_only(self):
-        old = (ROOT / "home/.claude/settings.json").read_text().replace(
-            'fml hook stop"', 'fml hook stop || true"')
+        old = (ROOT / "home/.claude/settings.json").read_text()
         settings = self.fmhome / ".claude/settings.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(old)
@@ -289,7 +288,6 @@ class Install(unittest.TestCase):
                          + current[current.index("prefix_rule"):])
         self.assertEqual(self.inst().returncode, 0)
         self.assertEqual(json.loads(settings.read_text())["permissions"], json.loads(old)["permissions"])
-        self.assertNotIn("fml hook stop || true", settings.read_text())
         self.assertEqual(rules.read_text(), current)
 
     def test_previous_settings_and_codex_hooks_copies_are_upgraded(self):
@@ -307,7 +305,7 @@ class Install(unittest.TestCase):
             '    ],\n'
         )
         cur_settings = (ROOT / "home/.claude/settings.json").read_text()
-        prev_settings = cur_settings.replace('fml hook stop"', 'fml hook stop || true"').replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
+        prev_settings = cur_settings.replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
         pre_compact = prev_settings.replace('  "env": {\n    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"\n  },\n', "")
         cfg = self.fmhome / ".claude/settings.json"
         cfg.parent.mkdir(parents=True)
@@ -317,7 +315,7 @@ class Install(unittest.TestCase):
             self.assertEqual(cfg.read_text(), cur_settings)
 
         cur_hooks = (ROOT / "home/.codex/hooks.json").read_text()
-        prev_hooks = cur_hooks.replace('fml hook stop"', 'fml hook stop || true"').replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
+        prev_hooks = cur_hooks.replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
         hooks = self.fmhome / ".codex/hooks.json"
         hooks.parent.mkdir(parents=True, exist_ok=True)
         hooks.write_text(prev_hooks)
