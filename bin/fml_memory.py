@@ -536,7 +536,10 @@ def apply_migration(data_dir, state_dir, fml_rules):
     data_dir = Path(data_dir)
     state_dir = Path(state_dir)
     backup_dir = _create_private_backup(data_dir, state_dir)
-    preexisting = sorted(rel for rel in plan["planned_files"] if (data_dir / rel).exists())
+    manifest_path = data_dir / ".fml-migration.json"
+    previous = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    owned = set(previous.get("managed_files", {})) - set(previous.get("preexisting_files", []))
+    preexisting = sorted(rel for rel in plan["planned_files"] if (data_dir / rel).exists() and rel not in owned)
 
     staging = Path(tempfile.mkdtemp(prefix=".migrate-staging-", dir=str(state_dir)))
     os.chmod(staging, 0o700)

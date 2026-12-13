@@ -9,6 +9,7 @@ Real-model measurements require BOTH `--live --confirm-paid-run` AND
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 import platform
@@ -17,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -298,14 +300,46 @@ def simulate_pr1_context_bytes(home_dir):
     return len("".join(parts).encode("utf-8"))
 
 
-def materialize_fixture(t, fixture_name, root=ROOT):
-    """Write one synthetic fixture home under directory t; return (home, files, proj_root)."""
+def export_baseline(repo, ref, dest):
+    """Export git `ref` of `repo` into empty dir `dest` (never a live home); return (commit, home_dir)."""
+    rev = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                         capture_output=True, text=True, timeout=30)
+    if rev.returncode:
+        raise ValueError(f"unknown baseline ref: {ref}")
+    commit = rev.stdout.strip()
+    archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", commit],
+                             capture_output=True, timeout=120)
+    if archive.returncode:
+        raise ValueError(f"cannot export baseline ref: {ref}")
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+        for m in tar.getmembers():
+            target = os.path.normpath(os.path.join(os.path.dirname(m.name), m.linkname)) if m.issym() else m.name
+            if (os.path.isabs(m.name) or os.path.isabs(target) or ".." in Path(target).parts
+                    or not (m.isfile() or m.isdir() or m.issym())):
+                raise ValueError(f"unsafe baseline archive member: {m.name}")
+        tar.extractall(dest)
+    dest = Path(dest)
+    home = dest / "home" if (dest / "home" / "AGENTS.md").is_file() else dest
+    if not (home / "AGENTS.md").is_file():
+        raise ValueError(f"baseline ref {ref} has no AGENTS.md home")
+    return commit, home
+
+
+def materialize_fixture(t, fixture_name, root=ROOT, home_src=None):
+    """Write one synthetic fixture home under directory t; return (home, files, proj_root).
+
+    home_src (an exported baseline home) is copied whole; otherwise the checkout's core files are used.
+    """
     home = t / "home"
     proj_root = t / "projects"
-    (home / "data").mkdir(parents=True)
-    (home / "state").mkdir(parents=True)
-    (home / "AGENTS.md").write_bytes((root / "home" / "AGENTS.md").read_bytes())
-    (home / "CLAUDE.md").write_bytes((root / "home" / "CLAUDE.md").read_bytes())
+    if home_src is not None:
+        shutil.copytree(home_src, home, symlinks=True)
+    else:
+        home.mkdir(parents=True)
+        (home / "AGENTS.md").write_bytes((root / "home" / "AGENTS.md").read_bytes())
+        (home / "CLAUDE.md").write_bytes((root / "home" / "CLAUDE.md").read_bytes())
+    (home / "data").mkdir(parents=True, exist_ok=True)
+    (home / "state").mkdir(parents=True, exist_ok=True)
 
     files, projects = _build_fixture_files(fixture_name, proj_root)
     for p in projects:
@@ -510,26 +544,42 @@ def run_live_benchmark(args):
         sys.stderr.write("bench_context: --provider-cmd (or FML_BENCH_PROVIDER_CMD) must name the provider CLI; "
                          "it receives the prompt on stdin and must print JSON with a `usage` object\n")
         return 2
+    with tempfile.TemporaryDirectory(prefix="fml-baseline-") as export_dir:
+        if args.baseline_ref:
+            try:
+                commit, home_src = export_baseline(args.baseline_repo, args.baseline_ref, export_dir)
+            except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
+                sys.stderr.write(f"bench_context: {exc}\n")
+                return 2
+        else:
+            commit, home_src = None, None
+        baseline = {"repo": Path(args.baseline_repo).resolve().name, "ref": args.baseline_ref or "working-tree",
+                    "commit": commit}
+        return _run_live_rounds(args, cmd, baseline, home_src)
+
+
+def _run_live_rounds(args, cmd, baseline, home_src):
     rounds = []
     fixture_hash = None
     for scenario in SCENARIOS:
         prompt = LIVE_PROMPTS[scenario]
         for _ in range(args.cold_rounds):
             with tempfile.TemporaryDirectory(prefix="fml-live-") as tmp:
-                home, files, proj_root = materialize_fixture(Path(tmp).resolve(), args.fixture)
+                home, files, proj_root = materialize_fixture(Path(tmp).resolve(), args.fixture, home_src=home_src)
                 fixture_hash = fixture_digest(files, proj_root)
-                rounds.append({"scenario": scenario, "phase": "cold", **_live_round(cmd, prompt, home, args.timeout)})
+                rounds.append({"scenario": scenario, "phase": "cold", "baseline": baseline, **_live_round(cmd, prompt, home, args.timeout)})
         if args.warm_rounds:
             with tempfile.TemporaryDirectory(prefix="fml-live-") as tmp:
-                home, files, proj_root = materialize_fixture(Path(tmp).resolve(), args.fixture)
+                home, files, proj_root = materialize_fixture(Path(tmp).resolve(), args.fixture, home_src=home_src)
                 fixture_hash = fixture_digest(files, proj_root)
                 for _ in range(args.warm_rounds):
-                    rounds.append({"scenario": scenario, "phase": "warm",
+                    rounds.append({"scenario": scenario, "phase": "warm", "baseline": baseline,
                                    **_live_round(cmd, prompt, home, args.timeout)})
     report = {
         "mode": "live",
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "metadata": {
+            "baseline": baseline,
             "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
             "harness": args.harness,
             "provider_cli": os.path.basename(cmd[0]),
@@ -571,6 +621,10 @@ def main(argv=None):
     parser.add_argument("--provider-cmd", help="Provider CLI command line; prompt on stdin, JSON with `usage` on stdout.")
     parser.add_argument("--timeout", type=float, default=600.0)
     parser.add_argument("--out", help="Write the live JSON report to this file instead of stdout.")
+    parser.add_argument("--baseline-repo", default=str(ROOT),
+                        help="Git repository holding the baseline home (original Firstmate or firstmate-lite).")
+    parser.add_argument("--baseline-ref",
+                        help="Git ref/SHA to export as the baseline home (default: this working checkout).")
     args = parser.parse_args(argv)
 
     if args.live:

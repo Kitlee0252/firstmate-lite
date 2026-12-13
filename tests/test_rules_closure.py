@@ -456,6 +456,52 @@ class RuleClosureT6(GuardBase):
                          worktree="current", repo=f"path:{self.proj_a}",
                          agent="claude", model="model-scout", effort="medium", ok=False)
 
+    def test_project_less_scout_cannot_reach_a_registered_repo_by_selector_or_orca_worktree(self):
+        git = ["git", "-C", str(self.proj_a), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        run(git + ["commit", "-q", "--allow-empty", "-m", "init"], env=self.env, check=True)
+        linked = self.t / "orca-worktrees" / "app-a-child"
+        run(git + ["worktree", "add", "-q", "-b", "child", str(linked)], env=self.env, check=True)
+        unrelated = self.t / "unregistered"
+        unrelated.mkdir()
+        run(["git", "-C", str(unrelated), "init", "-q"], env=self.env, check=True)
+        out = self.home / "state" / "briefs" / "pl.md"
+        common = dict(project=None, kind="scout", base=None, agent="claude", model="model-scout", effort="medium")
+        self.build_brief(out, worktree=f"path:{linked}", ok=False, **common)
+        self.build_brief(out, worktree="current", repo="id:app-a-repo", ok=False, **common)
+        self.build_brief(out, worktree="name:app-a-child", ok=False, **common)
+        self.build_brief(out, worktree="any", ok=False, **common)
+        self.build_brief(out, worktree=f"path:{unrelated}", **common)
+        self.allowed(self.bash(
+            f"orca orchestration worker-start --environment local --spec-file {out} "
+            f"--worktree path:{unrelated} --agent claude --model model-scout --effort medium"
+        ))
+        forged = out.read_text(encoding="utf-8").replace(f"worktree: path:{unrelated}", "worktree: name:app-a-child")
+        out.write_text(forged, encoding="utf-8")
+        self.denied(self.bash(
+            f"orca orchestration task-create --environment local --spec-file {out}"
+        ))
+
+    def test_unmigrated_home_requires_coding_principles_in_raw_specs(self):
+        import shutil
+        for name in ("projects.md", "rules.md"):
+            (self.home / "data" / name).unlink()
+        shutil.rmtree(self.home / "data" / "projects")
+        principles = "```\n- Write the failing test first.\n- 不得削弱断言。\n```"
+        (self.home / "data" / "captain.md").write_text(
+            "# Captain preferences\n\n## Coding principles\n" + principles + "\n\n"
+            f"## Projects\n{self.proj_a} | local-only | off | clone A\n",
+            encoding="utf-8",
+        )
+        raw = self.home / "state" / "briefs" / "raw-scout.md"
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        cmd = (f"orca orchestration worker-start --environment local --spec-file {raw} "
+               "--worktree current --agent claude")
+        raw.write_text("scout\nSurvey the parser.\n", encoding="utf-8")
+        self.denied(self.bash(cmd), "Coding principles")
+        self.denied(self.bash(f"orca orchestration task-create --environment local --spec-file {raw}"))
+        raw.write_text("scout\nSurvey the parser.\n\n## Coding principles\n" + principles + "\n", encoding="utf-8")
+        self.allowed(self.bash(cmd))
+
     def test_unmigrated_home_rejects_stray_rules_file_and_embeds_captain_rules(self):
         (self.home / "data" / "projects.md").unlink()
         (self.home / "data" / "captain.md").write_text(

@@ -6,6 +6,7 @@ Stdlib only. Reuses delivery_policy and ship_mode from fml-guard.py (no second p
 import hashlib
 import os
 import re
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ PROJECT_END = "\n<!-- FML-PROJECT-RULES-END -->\n"
 BLOCK_END = "<!-- FML-RULES-END v1 -->"
 STANDING_RULE_SECTIONS = ("Coding principles",)
 NO_PROJECT = "-"
+UNSCOPED_WORKTREES = ("current", "new-child", "new-top-level")
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,7 @@ def _iter_section_lines(text, heading, allow_unheaded=False):
             yield line.strip()
 
 
-def _section_body(text, heading):
+def section_body(text, heading):
     lines, active = [], False
     for line in text.splitlines():
         if line.startswith("## "):
@@ -117,7 +119,7 @@ def standing_rules_text(captain_text):
     lines = list(_iter_section_lines(captain_text, "Brief include"))
     out = "\n".join(lines) + "\n" if lines else ""
     for heading in STANDING_RULE_SECTIONS:
-        body = _section_body(captain_text, heading)
+        body = section_body(captain_text, heading)
         if body:
             out += ("\n" if out else "") + f"## {heading}\n" + body
     return out
@@ -322,13 +324,38 @@ def _project_snapshot(data_dir, entry, tiered):
     return load_project_rules(data_dir, entry, tiered)
 
 
+def _git_common_dir(path):
+    try:
+        proc = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                              capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = proc.stdout.strip()
+    return os.path.realpath(out) if proc.returncode == 0 and out else None
+
+
 def _reject_registered_target(entries, entry, selector):
+    """Refuse a path: selector inside, or sharing the git repository of, a registered project other than entry."""
     target = os.path.realpath(os.path.expanduser(selector[5:]))
+    common = _git_common_dir(target)
     for e in entries:
-        if e is not entry and _under(target, e.canonical_path):
+        if e is not entry and (_under(target, e.canonical_path)
+                               or (common and common == _git_common_dir(e.canonical_path))):
             if entry is None:
                 raise ValueError(f"{selector} belongs to registered project {e.slug}; build with --project")
             raise ValueError(f"{selector} belongs to another registered project")
+
+
+def _check_project_less(entries, repo, worktree):
+    """A project-less scout may only name targets that resolve to no registered project."""
+    if repo not in (None, NO_PROJECT):
+        if not repo.startswith("path:"):
+            raise ValueError("a project-less scout takes only a path: --repo")
+        _reject_registered_target(entries, None, repo)
+    if worktree is not None and worktree not in UNSCOPED_WORKTREES:
+        if not worktree.startswith("path:"):
+            raise ValueError("a project-less scout takes only current, new-child, new-top-level or path: --worktree")
+        _reject_registered_target(entries, None, worktree)
 
 
 def build_brief(
@@ -387,9 +414,7 @@ def build_brief(
     if not repo or any(ch.isspace() for ch in repo):
         raise ValueError("invalid --repo")
     if entry is None:
-        for selector in (repo, worktree):
-            if selector.startswith("path:"):
-                _reject_registered_target(entries, None, selector)
+        _check_project_less(entries, repo, worktree)
 
     rule_block = render_rule_block(
         entry, kind, delivery, host, repo, worktree, base, profile, global_rules, project_rules
@@ -515,6 +540,7 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
         if (header["kind"] != "scout" or header["project-path"] != NO_PROJECT
                 or header["project-rules-mode"] != "none" or project_payload):
             raise ValueError("a project-less rule block is only valid for a scout without project rules")
+        _check_project_less(entries, header["repo"], header["worktree"])
         entry = None
     else:
         entry = resolve_project(entries, header["project-id"])
@@ -595,8 +621,8 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
             raise ValueError("duplicate --repo flags")
         if repos:
             rval = repos[0]
-            if rval.startswith("path:") and entry is None:
-                _reject_registered_target(entries, None, rval)
+            if entry is None:
+                _check_project_less(entries, rval, None)
                 if header["repo"] != NO_PROJECT and rval != header["repo"]:
                     raise ValueError(f"--repo {rval} does not match rule block repo {header['repo']}")
             elif rval.startswith("path:"):
@@ -611,7 +637,9 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
             raise ValueError("duplicate --worktree flags")
         if wts:
             wval = wts[0]
-            if wval.startswith("path:"):
+            if entry is None:
+                _check_project_less(entries, None, wval)
+            elif wval.startswith("path:"):
                 _reject_registered_target(entries, entry, wval)
             if header["worktree"] != "any" and wval != header["worktree"]:
                 raise ValueError(f"--worktree {wval} does not match rule block worktree {header['worktree']}")

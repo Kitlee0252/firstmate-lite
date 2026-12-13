@@ -604,6 +604,11 @@ def brief_gate(text, tokens):
     for rule in section("Brief include"):
         if rule not in text:
             deny(f"missing standing brief rule: {rule}")
+    captain = read(DATA / "captain.md")
+    for heading in fml_rules.STANDING_RULE_SECTIONS:
+        body = fml_rules.section_body(captain, heading).rstrip("\n")
+        if body and body not in text:
+            deny(f"missing standing brief rule section: ## {heading} (build the brief with fml brief build)")
     if re.search(r"^[ \t]*ship\b", text, re.M | re.I):
         registered = [[c.strip() for c in row.split("|")] for row in section("Projects")
                       if row.startswith("/") and re.search(r"(?<!\S)" + re.escape(row.split("|")[0].strip()) +

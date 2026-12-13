@@ -341,9 +341,54 @@ class MemoryTieringAndMigrationT7(GuardBase):
             env=self.env, check=True)
         self.assertIn("## Coding principles\n" + principles, migrated.read_text(encoding="utf-8"))
 
-        run([FML, "migrate", "--rollback"], env=self.env, check=True)
-        self.assertFalse((self.home / "data" / "rules.md").exists())
+        cap = self.home / "data" / "captain.md"
+        cap.write_text(cap.read_text(encoding="utf-8").replace("- Style: terse\n", "- Style: terse\n- Tone: calm\n"),
+                       encoding="utf-8")
+        again = run([FML, "migrate", "--apply"], env=self.env)
+        self.assertEqual(again.returncode, 0, again.stderr + again.stdout)
+        self.assertIn("Tone: calm", (self.home / "data" / "captain-core.md").read_text(encoding="utf-8"))
+
+        rb = run([FML, "migrate", "--rollback"], env=self.env)
+        self.assertEqual(rb.returncode, 0, rb.stderr + rb.stdout)
+        for rel in ("rules.md", "projects.md", "captain-core.md", ".fml-migration.json"):
+            self.assertFalse((self.home / "data" / rel).exists(), rel)
         self.assertEqual(pre_rules.read_text(encoding="utf-8"), "Gamma rule.\n")
+
+    def test_live_benchmark_exports_the_selected_baseline_ref(self):
+        repo = self.t / "baseline-repo"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=bench", "-c", "user.email=bench@example.com"]
+        run(git + ["init", "-q"], env=self.env, check=True)
+        (repo / "AGENTS.md").write_text("BASELINE-ONE\n", encoding="utf-8")
+        run(git + ["add", "AGENTS.md"], env=self.env, check=True)
+        run(git + ["commit", "-qm", "one"], env=self.env, check=True)
+        first = run(git + ["rev-parse", "HEAD"], env=self.env, check=True).stdout.strip()
+        (repo / "AGENTS.md").write_text("BASELINE-TWO\n", encoding="utf-8")
+        run(git + ["commit", "-qam", "two"], env=self.env, check=True)
+
+        seen = self.t / "seen"
+        fake = self.t / "fake-provider"
+        fake.write_text(
+            "#!/bin/sh\ncat >/dev/null\n"
+            'head -n 1 "$FML_HOME/AGENTS.md" >> "$SEEN"\n'
+            "echo '{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o700)
+        env = self.env | {"FML_BENCH_LIVE_AUTHORIZED": "1", "SEEN": str(seen)}
+        script = [sys.executable, "-B", str(ROOT / "tests/bench_context.py"), "--live", "--confirm-paid-run",
+                  "--provider-cmd", str(fake), "--cold-rounds", "1", "--warm-rounds", "1",
+                  "--baseline-repo", str(repo)]
+        out = self.t / "baseline.json"
+        p = run(script + ["--baseline-ref", first, "--out", str(out)], env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(seen.read_text().splitlines(), ["BASELINE-ONE"] * 10)
+        report = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual({r["baseline"]["commit"] for r in report["rounds"]}, {first})
+        self.assertEqual(report["metadata"]["baseline"]["ref"], first)
+        self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), "BASELINE-TWO\n")
+        bad = run(script + ["--baseline-ref", "no-such-ref"], env=env)
+        self.assertEqual(bad.returncode, 2)
 
     def test_live_benchmark_runs_provider_and_records_only_exposed_usage(self):
         fake = self.t / "fake-provider"
