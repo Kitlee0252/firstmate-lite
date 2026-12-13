@@ -161,7 +161,7 @@ class Fml(unittest.TestCase):
     def test_context_marks_a_session_without_the_lock_read_only(self):
         out = self.fml("context", "--hook").stdout
         self.assertIn("SESSION: READ-ONLY", out)
-        self.assertIn("not started by fml", out)
+        self.assertIn("no verified supervisor", out)
         sleeper = subprocess.Popen(["sleep", "30"])
         try:
             (self.home / "state").mkdir()
@@ -191,6 +191,7 @@ class Fml(unittest.TestCase):
         (repo / "bin").mkdir(parents=True)
         (repo / "home").mkdir()
         shutil.copy(FML, repo / "bin/fml")
+        shutil.copy(ROOT / "bin/fml-guard.py", repo / "bin/fml-guard.py")
         (repo / "home/AGENTS.md").write_text(text)
         link = Path(self.tmp.name) / "linkbin/fml"  # launched via a symlink, like ~/.local/bin/fml
         link.parent.mkdir(exist_ok=True)

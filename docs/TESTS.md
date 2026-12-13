@@ -30,6 +30,7 @@ After restarting the supervisor, reconcile existing dispatches before assigning 
 | 4 | Eight skills, name = directory, every description is guarded to a firstmate-lite supervisor session and short; command skills < 3 KB; reference links resolve | `test_core_size.py` | pass |
 | 5 | No private content (project names, emails) or private home files are tracked | `test_core_size.py` | pass |
 | 6 | Launcher: runs in the home with pass-through args; lock names the live PID (exec); second live session refused (75); stale lock replaced; `--force`; `lock status/release`; claude/codex/agy/gemini resolve; missing binary reported; missing AGENTS.md points to install | `test_fml.py` | pass |
+| 6a | Installed hooks under stub Claude and Codex parents acquire before context, exclude a second writer, allow only the holder to dispatch, reclaim on exit and refuse shared servers | `test_session_start.py` | pass |
 | 7 | `fml context`: absent files, prefs, held decisions, open work, learnings, quiet/afk modes; done items excluded | `test_fml.py` | pass |
 | 8 | Installer: `--dry-run` writes nothing; links every skill project-scoped into the home (`.claude/skills`, `.agents/skills`) and the launcher, with nothing in user-level skill directories or `.gemini`; clean in-place install and relocation, second run = 0 changes; `data/` never overwritten; conflicts reported and untouched (exit 3); custom `--home`; `--no-home`; `--uninstall` removes only ours; `--remove-legacy` only removes prototype symlinks; installed launcher works against the installed home | `test_install.py` | pass |
 | 9 | MAPPING.md: only kept/orca/dropped; every AGENTS.md section, all 30 skills and public `skills/stow` mapped; every file of the Firstmate checkout at the baseline classified (when the checkout is present); kept rows point at existing lite files; most-specific-row lookup | `test_mapping.py` | pass |
@@ -67,7 +68,7 @@ See [SIZES.md](SIZES.md) for the generated size comparison.
 Claude Code 2.1.346 and Orca 1.4.305 were exercised on 2026-12-12 with disposable local projects.
 Completion, worker questions, worker loss and permission prompts woke the supervisor.
 A silent live worker needed the separate watcher.
-A plain client without the launcher lock must remain read-only.
+For the new SessionStart behavior, repeat with plain Claude in a free home, then a second session. Expect the first to hold the lock and the second to stay read-only. The offline tests cover this with stub processes.
 Test project read grants with a long preferences file and confirm that a hand-edited local settings file survives relaunch.
 Review workspace trust interactively before headless checks.
 

@@ -15,8 +15,13 @@ export PATH="$HOME/.local/bin:$PATH"
 fml home
 ```
 
-Open this folder as a local Orca workspace and run `fml` for Claude Code or `fml codex`.
+Open this folder as a local Orca workspace and run `claude` or `codex --no-daemon`.
 Review the project instructions and hooks before granting trust.
+SessionStart automatically takes the supervisor lock for a verifiable Claude or Codex process.
+Plain `codex` works when embedded. Hooks under a shared Codex server stay read-only because the server outlives individual sessions.
+A second session stays read-only until restarted after the holder exits.
+The launchers `fml claude` and `fml codex` still work and exit with code 75 on contention.
+Use `fml agy` for agy, which has no project hooks.
 The optional status button uses the checkout containing `orca-plugin/fml-button` and runs `./bin/fml` there.
 
 ## Home layout

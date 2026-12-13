@@ -31,28 +31,8 @@ LOCK="$STATE/session.lock"
 
 die() { printf 'fml: %s\n' "$*" >&2; exit "${CODE:-1}"; }
 
-lock_pid() { [ -f "$LOCK" ] && awk '{print $1; exit}' "$LOCK"; }
+lock_pid() { [ -f "$LOCK" ] && [ ! -L "$LOCK" ] && awk '$1 ~ /^[1-9][0-9]*$/ {print $1} {exit}' "$LOCK"; }
 pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
-
-lock_acquire() { # $1 harness, $2 force(0|1)
-  mkdir -p "$STATE" || die "cannot create $STATE"
-  [ "$2" = 1 ] && rm -f "$LOCK"
-  tries=0
-  while [ $tries -lt 2 ]; do
-    stamp="$$ $1 $(date +%s)"
-    if ( set -C; printf '%s\n' "$stamp" > "$LOCK" ) 2>/dev/null; then
-      return 0
-    fi
-    held=$(lock_pid)
-    if [ "$held" = "$$" ]; then return 0; fi
-    if pid_alive "$held"; then
-      CODE=75 die "supervisor session already active in $HOME_DIR (pid $held, $(awk '{print $2}' "$LOCK")). Stay read-only there or use --force."
-    fi
-    rm -f "$LOCK" # stale lock from a session that exited without cleanup
-    tries=$((tries + 1))
-  done
-  CODE=75 die "could not acquire $LOCK"
-}
 
 cmd_lock() {
   case "${1:-status}" in
@@ -136,15 +116,19 @@ holds_lock() {
 }
 
 session_line() {
+  why="no verified supervisor lock"
+  if [ "${1:-}" = --hook ] && ! holds_lock; then
+    why=$(guard session-start) || why="no verified supervisor lock: acquisition failed"
+  fi
   if holds_lock; then echo "--- SESSION: holds the supervisor lock (pid $(lock_pid))"; return; fi
   if pid_alive "$(lock_pid)"; then who="another supervisor (pid $(lock_pid)) holds the lock for this home"
-  else who="no supervisor lock exists; this session was not started by fml"; fi
-  echo "--- SESSION: READ-ONLY ($who). No dispatch, steering, landing or cleanup here: answer from records only and tell the captain to use the lock-holding session or restart with fml."
+  else who="${why:-no verified supervisor lock}"; fi
+  echo "--- SESSION: READ-ONLY ($who). No dispatch, steering, landing or cleanup here. Answer from records only. Use the holder or start a fresh session in the home with trusted hooks."
 }
 
 cmd_context() {
   echo "=== FML CONTEXT (home: $HOME_DIR) ==="
-  session_line
+  session_line "$@"
   if [ -f "$DATA/captain.md" ]; then echo "--- data/captain.md"; head -c 14000 "$DATA/captain.md"
     if [ "$(wc -c < "$DATA/captain.md")" -gt 14000 ]; then # never lose the project table to truncation
       echo; echo "[captain.md truncated at 14000 bytes; open the file for the rest. Projects table:]"; section "$DATA/captain.md" "## Projects"
@@ -199,7 +183,7 @@ launch() {
   command -v "$cmd" >/dev/null 2>&1 || CODE=127 die "harness command not found: $cmd"
   refresh_contract
   [ "$harness" = claude ] && sync_read_access
-  lock_acquire "$harness" "$force"
+  stamp=$(guard acquire "$$" "$harness" "$force") || exit $?
   [ "$harness" = codex ] && export FML_CODEX_LOCK="$stamp"
   cd "$HOME_DIR" || die "cannot enter $HOME_DIR"
   FML_SUP_PID=$$ guard ensure >/dev/null 2>&1 || true # stall watcher: needs no help from the model
@@ -207,7 +191,7 @@ launch() {
 }
 
 case "${1:-}" in
-  context) shift; cmd_context ;;
+  context) shift; cmd_context "$@" ;;
   lock) shift; cmd_lock "$@" ;;
   home) echo "$HOME_DIR" ;;
   hold|answer|inbox)

@@ -23,11 +23,13 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 HOME = Path(os.environ.get("FML_HOME") or Path.home() / "home/projects/firstmate-lite").resolve()
 STATE = HOME / "state"
+LOCK = STATE / "session.lock"
 DATA = HOME / "data"
 LITE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 EXCEPTIONS = HOME / ".fml-exceptions"  # absolute paths the captain allowed the supervisor to edit; written only by the captain via `fml allow-edit`
@@ -62,15 +64,117 @@ def alive(pid):
     try:
         os.kill(int(pid), 0)
         return True
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, OverflowError):
         return False
 
 
 def lock_pid():
     try:
-        return int((STATE / "session.lock").read_text().split()[0])
+        if LOCK.is_file() and not LOCK.is_symlink():
+            pid = int(LOCK.read_text().split()[0])
+            return pid if pid > 0 else None
     except (OSError, ValueError, IndexError):
         return None
+
+
+def acquire(pid, harness, force=False):
+    """Serialize stale-owner checks and publication across both entry points."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    directory = os.open(STATE, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if LOCK.is_symlink() or (LOCK.exists() and not LOCK.is_file()):
+            raise ValueError("session lock is not a regular file")
+        if LOCK.exists() and not force:
+            record = LOCK.read_text().strip()
+            owner = int(record.partition(" ")[0])
+            if owner <= 0:
+                raise ValueError("invalid supervisor PID")
+            if owner == pid:
+                return record
+            try:
+                os.kill(owner, 0)
+            except ProcessLookupError:
+                pass  # Only a confirmed dead PID is stale.
+            else:
+                raise ValueError(f"supervisor session already active in {HOME} (pid {owner})")
+        stamp = f"{pid} {harness} {int(time.time())}"
+        with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as tmp:
+            try:
+                tmp.write(stamp + "\n")
+                tmp.flush()
+                os.replace(tmp.name, LOCK)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        return stamp
+    finally:
+        os.close(directory)
+
+
+def harness_name(command, args):
+    # Like Firstmate, match executable paths (including native Claude versions)
+    # and interpreter script names, never a harness mentioned in a prompt.
+    path = Path(command.lower())
+    if path.name in ("node", "python", "python3", "sh", "bash") and len(args) > 1:
+        path = Path(args[1].lower())
+    elif args[0].startswith("/"):
+        # Linux comm may contain only the version number of the Claude binary.
+        if "/claude/versions/" in args[0]:
+            path = Path(args[0])
+    if path.name == "claude" or "/claude/versions/" in str(path) or "/@anthropic-ai/claude-code/" in str(path):
+        return "claude"
+    if path.name in ("codex", "codex.js"):
+        if any(arg in ("app-server", "--managed-daemon", "daemon") for arg in args[1:]):
+            raise ValueError("shared Codex server has no session PID here. Use codex --no-daemon or fml codex")
+        return "codex"
+    if Path(command).name not in ("fml", "sh", "bash", "zsh", "dash", "env", "timeout"):
+        raise ValueError("cannot identify a Claude or Codex session")
+
+
+def process_field(pid, field):
+    result = subprocess.run(["ps", "-ww", "-o", field, "-p", str(pid)],
+                            capture_output=True, text=True, errors="replace")
+    if not result.stdout.strip():
+        raise ValueError("cannot verify session ancestry")
+    return result.stdout.strip()
+
+
+def session_owner():
+    # Adapted from Firstmate's fm-session-lock-lib.sh (Kun Chen, MIT).
+    # Use the nearest Codex, or the outermost contiguous Claude process
+    # unless the model loop identifies itself within that chain.
+    pid = os.getppid()
+    claude = None
+    for _ in range(10):  # stay within the guard's 12-process ancestry check
+        if pid <= 1:
+            break
+        # BSD ps truncates comm unless it is the last column.
+        parent, command = process_field(pid, "ppid=,comm=").split(None, 1)
+        if claude and "claude" not in command.lower():
+            break
+        name = harness_name(command, process_field(pid, "args=").split())
+        if name == "claude":
+            claude = pid
+            if os.environ.get("CLAUDE_CODE_SESSION_ID") and os.environ.get("CLAUDE_PID") == str(pid):
+                return pid, name
+        elif claude:
+            break
+        elif name == "codex":
+            return pid, name
+        pid = int(parent)
+    if claude:
+        return claude, "claude"
+    raise ValueError("cannot identify a Claude or Codex session")
+
+
+def session_start():
+    if Path.cwd() != HOME or not (HOME / "AGENTS.md").is_file():
+        return "no verified supervisor lock outside the initialized home"
+    try:
+        acquire(*session_owner())
+    except (OSError, ValueError, OverflowError) as exc:
+        return str(exc)
+    return ""
 
 
 def holds_lock():
@@ -787,6 +891,16 @@ def ensure(sup=None):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "acquire":
+        try:
+            print(acquire(int(argv[2]), argv[3], argv[4] == "1"))
+        except (OSError, ValueError, OverflowError) as exc:
+            print(f"fml: {exc}", file=sys.stderr)
+            sys.exit(75)
+        return
+    if cmd == "session-start":
+        print(session_start())
+        return
     if cmd == "backlog":
         return backlog_context()
     if cmd in ("hold", "answer", "inbox", "verify"):
@@ -815,6 +929,9 @@ def main(argv):
         elif ev == "userprompt":
             userprompt(payload)
         elif ev in ("sessionstart", "stop"):
+            # The two SessionStart commands may run in either order.
+            if ev == "sessionstart" and not holds_lock():
+                session_start()
             if holds_lock():
                 ensure(lock_pid())
         return
