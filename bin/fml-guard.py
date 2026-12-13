@@ -1537,7 +1537,7 @@ def watch(binding):
                     message += "No activity from: " + ", ".join(f"{d} (idle {stale[d]})" for d in silent[:20])
                     message += ". Run orca orchestration worker-show --dispatch <id> with the selected CLI. Stay silent for a declared wait. "
                 if degraded:
-                    message += "Monitoring degraded. Check fml status; do not infer worker exit or retry."
+                    message += "Monitoring degraded. Re-check with fml context or the granted orca orchestration reads; do not infer worker exit or retry."
                 with mutex(WATCH_MUTEX):
                     if supervision()[1] != binding or not owns() or real(CLI) != CLI:
                         return
