@@ -19,6 +19,8 @@ Env: FML_HOME (home dir), ORCA_PANE_KEY, ORCA_TERMINAL_HANDLE, FML_WATCH_TICK / 
 import argparse
 import errno
 import hashlib
+import importlib.util
+import io
 from urllib.parse import quote
 import shutil
 from contextlib import contextmanager
@@ -40,6 +42,19 @@ LOCK = STATE / "session.lock"
 DATA = HOME / "data"
 LITE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 EXCEPTIONS = HOME / ".fml-exceptions"  # absolute paths the captain allowed the supervisor to edit; written only by the captain via `fml allow-edit`
+
+
+def _load_sibling(name):
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+fml_rules = _load_sibling("fml_rules")
+fml_memory = _load_sibling("fml_memory")
 
 ORCH_WRITE = {
     "worker-start", "send", "reply", "worker-stop", "worker-abandon", "worker-release", "worker-keep-open",
@@ -232,6 +247,61 @@ def lock_command(action):
         print(f"locked: {owner[0]} {owner[1]} v2")
 
 
+def session_lines_text(hook):
+    buf = io.StringIO()
+    old = sys.stdout
+    sys.stdout = buf
+    try:
+        session_line(hook)
+    finally:
+        sys.stdout = old
+    return buf.getvalue()
+
+
+def context_command(hook):
+    out = fml_memory.render_context(
+        HOME, DATA, STATE, fml_rules, session_lines_text, until, pending, hook=hook
+    )
+    sys.stdout.write(out)
+
+
+def migrate_command(args):
+    parser = argparse.ArgumentParser(prog="fml migrate")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--dry-run", "--plan", dest="dry_run", action="store_true")
+    group.add_argument("--apply", action="store_true")
+    group.add_argument("--rollback", action="store_true")
+    parser.add_argument("--backup")
+    parser.add_argument("--force", action="store_true")
+    a = parser.parse_args(args)
+    if not (a.dry_run or a.apply or a.rollback):
+        a.dry_run = True
+    if a.apply or a.rollback:
+        try:
+            owner = read_owner()
+        except (OSError, ValueError) as exc:
+            print(f"fml migrate: {exc}", file=sys.stderr)
+            sys.exit(75)
+        if owner and identity_state(owner[0], owner[2]) != "stale" and not holds_lock():
+            print(
+                f"fml migrate: active or unknown supervisor lock (pid {owner[0]}); "
+                "stop the active supervisor session before migrating.",
+                file=sys.stderr,
+            )
+            sys.exit(75)
+    try:
+        if a.dry_run:
+            plan = fml_memory.plan_migration(DATA, STATE, fml_rules)
+            sys.stdout.write(fml_memory.format_dry_run(plan))
+            sys.exit(3 if plan["conflicts"] else 0)
+        if a.apply:
+            sys.exit(fml_memory.apply_migration(DATA, STATE, fml_rules))
+        sys.exit(fml_memory.rollback_migration(DATA, STATE, backup_arg=a.backup, force=a.force))
+    except (OSError, ValueError) as exc:
+        print(f"fml migrate: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 def session_line(hook):
     reason = "no verified supervisor lock"
     if hook and not holds_lock():
@@ -358,19 +428,14 @@ def session_start():
 
 
 def projects():
-    """[(realpath, yolo_on)] from the `## Projects` table of data/captain.md."""
-    out, sect = [], ""
+    """[(realpath, yolo_on)] from the single authoritative registry (data/projects.md > data/captain.md)."""
     try:
-        lines = (DATA / "captain.md").read_text().splitlines()
+        entries, _ = fml_rules.load_projects(DATA, strict=False)
+        return [(e.canonical_path, e.yolo) for e in entries]
     except OSError:
-        return out
-    for line in lines:
-        if line.startswith("## "):
-            sect = line
-        elif sect == "## Projects" and line.startswith("/"):
-            cells = [c.strip() for c in line.split("|")]
-            out.append((real(cells[0]), len(cells) > 2 and cells[2].lower() == "on"))
-    return out
+        return []
+    except ValueError as exc:
+        deny(str(exc))
 
 
 def deny(why):
@@ -539,6 +604,11 @@ def brief_gate(text, tokens):
     for rule in section("Brief include"):
         if rule not in text:
             deny(f"missing standing brief rule: {rule}")
+    captain = read(DATA / "captain.md")
+    for heading in fml_rules.STANDING_RULE_SECTIONS:
+        body = fml_rules.section_body(captain, heading).rstrip("\n")
+        if body and body not in text:
+            deny(f"missing standing brief rule section: ## {heading} (build the brief with fml brief build)")
     if re.search(r"^[ \t]*ship\b", text, re.M | re.I):
         registered = [[c.strip() for c in row.split("|")] for row in section("Projects")
                       if row.startswith("/") and re.search(r"(?<!\S)" + re.escape(row.split("|")[0].strip()) +
@@ -573,11 +643,14 @@ def verify(args):
     if len(args) not in (5, 6) or args[0] not in ("ready", "landed"):
         deny("expected ready|landed PROJECT BASE BRANCH SHA [PR_URL]")
     stage, project, base, branch, sha, *url = args
-    matches = [[c.strip() for c in line.split("|")] for line in section("Projects")
-               if line.split("|")[0].strip() == project and project.startswith("/")]
-    if len(matches) != 1 or not re.fullmatch("[a-f0-9]{40}", sha):
+    try:
+        entries, _ = fml_rules.load_projects(DATA)
+        entry = fml_rules.resolve_project(entries, project) if project.startswith("/") else None
+    except (OSError, ValueError):
+        entry = None
+    if not entry or not re.fullmatch("[a-f0-9]{40}", sha):
         deny("need one registered project and a full SHA")
-    mode = delivery_policy(matches[0])
+    mode = delivery_policy(entry.as_row())
     if base == branch or any(not re.fullmatch(r"[\w./-]+", name) or name.startswith("-") for name in (base, branch)):
         deny("invalid branch pair")
 
@@ -735,8 +808,8 @@ def cleanup_candidate(task):
     lines = brief.read_text().splitlines()
     kind = lines[0]
     require(kind in ("ship", "scout"), "unknown task kind")
-    matches = [[cell.strip() for cell in row.split("|")] for row in section("Projects")
-               if row.startswith("/") and row.split("|")[0].strip() in lines]
+    entries, _ = fml_rules.load_projects(DATA)
+    matches = [e.as_row() for e in entries if e.canonical_path in lines]
     require(len(matches) == 1, "ambiguous original clone")
     project = Path(matches[0][0])
     require(project.resolve() == project, "noncanonical project")
@@ -824,6 +897,204 @@ def touches_checkout(word, cwd, inv):
     return any(under(base, c) or under(c, base) and (not partial or c.startswith(p)) for c in found)
 
 
+def _flag_values(tokens, flag):
+    vals = []
+    for i, tok in enumerate(tokens):
+        if tok == flag and i + 1 < len(tokens):
+            vals.append(tokens[i + 1])
+        elif tok.startswith(flag + "="):
+            vals.append(tok.split("=", 1)[1])
+    return vals
+
+
+def fetch_stored_spec(task_id, run_id=None):
+    """Read the stored Task spec from Orca 1.4.305 `task-list --full` (`result.tasks[].spec`). Fail closed."""
+    if not identifier(task_id) or (run_id is not None and not identifier(run_id)):
+        deny("cannot resolve the stored task for rule verification; fail closed")
+    listing = orca_json("orchestration", "task-list", *(("--run", run_id) if run_id else ()), "--full")["data"]
+    for item in (listing or {}).get("tasks", []):
+        if item.get("id") == task_id and isinstance(item.get("spec"), str) and item["spec"]:
+            return item["spec"]
+    deny("cannot fetch stored task spec from Orca; fail closed")
+
+
+def orca_repos():
+    """Registered Orca repos from the read-only Orca 1.4.305 `repo list --json` (`result.repos[]`)."""
+    return (orca_json("repo", "list")["data"] or {}).get("repos")
+
+
+def dispatch_target_gate(header, terminals):
+    """A rule-checked worker terminal must be in its project's local worktree; a project-less scout outside every project."""
+    if header["host"] != "local" or len(terminals) != 1:
+        deny("rule-checked target needs exactly one resolvable local terminal; use worker-start --on for other hosts")
+    reply = orca_json("terminal", "show", "--terminal", terminals[0])["data"]
+    path = ((reply or {}).get("terminal") or {}).get("worktreePath")
+    if header["project-id"] == fml_rules.NO_PROJECT:
+        if not (isinstance(path, str) and path.startswith("/")):
+            deny("cannot resolve the worker target worktree; fail closed")
+        try:
+            entries, _ = fml_rules.load_projects(DATA, strict=False)
+            fml_rules._reject_registered_target(entries, None, "path:" + path)
+        except (OSError, ValueError) as exc:
+            deny(f"project-less scout dispatch refused: {exc}")
+        return
+    try:
+        same = isinstance(path, str) and bool(path) and (
+            check_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            == check_git(header["project-path"], "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    except (OSError, subprocess.SubprocessError):
+        same = False
+    if not same:
+        deny("worker target is not a worktree of the rule block's project; fail closed")
+
+
+def worker_record(dispatch_id):
+    """Orca 1.4.305 `worker-show --full` (`result.dispatch` with `assigneeHandle`, `result.worker`). Fail closed."""
+    data = orca_json("orchestration", "worker-show", "--dispatch", dispatch_id, "--full")["data"] if dispatch_id else None
+    if data is None:
+        deny("cannot verify target dispatch state before send; fail closed")
+    return data
+
+
+def dispatch_terminals(data):
+    handle = (data.get("dispatch") or {}).get("assigneeHandle")
+    return [handle] if isinstance(handle, str) and handle else []
+
+
+def is_land_message(text):
+    stripped = text.strip()
+    lines = [toks(line) for line in stripped.splitlines()]
+    return any(line[:1] == ["Land"] and (len(lines) == 1 or (len(line) > 1 and line[1].startswith("/"))) for line in lines)
+
+
+def enforce_rule_admission(orch, t, eff):
+    text = brief_text(t, eff)
+    landing_gate(text)
+    if is_land_message(text):
+        return
+    tiered_or_block = fml_rules.is_tiered_home(DATA) or ("<!-- FML-RULES-BEGIN" in text)
+
+    def check_spec(spec_text, check_cli):
+        if tiered_or_block or ("<!-- FML-RULES-BEGIN" in spec_text):
+            try:
+                return fml_rules.verify_brief(spec_text, t, DATA, delivery_policy, ship_mode, check_cli=check_cli,
+                                              orca_repos=orca_repos)
+            except (OSError, ValueError) as exc:
+                deny(f"rule closure refused: {exc}")
+        brief_gate(spec_text, t)
+        return None
+
+    if orch == "task-create":
+        check_spec(text, check_cli=False)
+        return
+    if orch == "worker-start":
+        tasks = _flag_values(t, "--task")
+        retries = _flag_values(t, "--retry-of")
+        runs = _flag_values(t, "--run")
+        if tasks or retries:
+            if len(tasks) != 1 or len(retries) > 1:
+                deny("worker-start --task/--retry-of needs exactly one --task naming the stored Task")
+            stored = fetch_stored_spec(tasks[0], run_id=runs[0] if len(runs) == 1 else None)
+            header = check_spec(stored, check_cli=True)
+        else:
+            header = check_spec(text, check_cli=True)
+        terminals = _flag_values(t, "--terminal")
+        if header and terminals:
+            dispatch_target_gate(header, terminals)
+        return
+    if orch == "dispatch":
+        tasks = _flag_values(t, "--task")
+        runs = _flag_values(t, "--run")
+        if len(tasks) != 1:
+            deny("orchestration dispatch requires one --task to verify stored rules")
+        stored = fetch_stored_spec(tasks[0], run_id=runs[0] if len(runs) == 1 else None)
+        header = check_spec(stored, check_cli=False)
+        if header:
+            dispatch_target_gate(header, _flag_values(t, "--to"))
+        return
+    if orch == "send":
+        tos = _flag_values(t, "--to")
+        target_dispatch = next((v.split(":", 1)[1] for v in tos if v.startswith("dispatch:") and v.split(":", 1)[1]), None)
+        promote = "--subject=promote" in t or ("--subject", "promote") in zip(t, t[1:])
+        if promote:
+            if not re.search(r"^[ \t]*ship\b", text, re.M | re.I):
+                deny("promotion needs a ship brief")
+            header = check_spec(text, check_cli=False)
+            if header:
+                dispatch_target_gate(header, dispatch_terminals(worker_record(target_dispatch)))
+            return
+        scope_change = bool(re.search(r"(?im)^[ \t]*(surface|delivery|base)[ \t]*:", text))
+        if target_dispatch and (tiered_or_block or scope_change):
+            data = worker_record(target_dispatch)
+            settled = {"succeeded", "failed", "cancelled", "canceled", "abandoned"}
+            state = data.get("worker", data).get("state") or data.get("state")
+            finished = (state in settled or data.get("terminalState") == "released"
+                        or data.get("liveness") == "exited")
+            if finished or scope_change or ("<!-- FML-RULES-BEGIN" in text):
+                header = check_spec(text, check_cli=False)
+                if header:
+                    dispatch_target_gate(header, dispatch_terminals(data))
+
+
+def brief_command(args):
+    if not args or args[0] not in ("build", "verify"):
+        deny("usage: fml brief build|verify ...")
+    sub = args[0]
+    if sub == "build":
+        p = argparse.ArgumentParser(prog="fml brief build")
+        target = p.add_mutually_exclusive_group(required=True)
+        target.add_argument("--project")
+        target.add_argument("--no-project", action="store_true")
+        p.add_argument("--kind", required=True, choices=("ship", "scout"))
+        p.add_argument("--body")
+        p.add_argument("--out")
+        p.add_argument("--base")
+        p.add_argument("--worktree")
+        p.add_argument("--repo")
+        p.add_argument("--host", default="local")
+        p.add_argument("--agent")
+        p.add_argument("--model")
+        p.add_argument("--effort")
+        p.add_argument("--surface")
+        a = p.parse_args(args[1:])
+        if a.out:
+            out = os.path.abspath(os.path.expanduser(a.out))
+            if (not holds_lock() or os.path.islink(out) or os.path.isdir(out)
+                    or not under(real(os.path.dirname(out)), real(STATE / "briefs"))):
+                deny("fml brief build --out needs the supervisor lock and a regular file under state/briefs/")
+        body_text = Path(a.body).read_text(encoding="utf-8") if a.body else ""
+        rendered = fml_rules.build_brief(
+            DATA, a.project, a.kind, body_text, delivery_policy, ship_mode,
+            base=a.base, worktree=a.worktree, repo=a.repo, host=a.host,
+            agent=a.agent, model=a.model, effort=a.effort, surface=a.surface, out_path=a.out,
+            no_project=a.no_project, orca_repos=orca_repos,
+        )
+        if not a.out:
+            sys.stdout.write(rendered)
+        else:
+            print(a.out)
+        return
+    p = argparse.ArgumentParser(prog="fml brief verify")
+    p.add_argument("--file", required=True)
+    p.add_argument("--base")
+    p.add_argument("--worktree")
+    p.add_argument("--repo")
+    p.add_argument("--host")
+    p.add_argument("--agent")
+    p.add_argument("--model")
+    p.add_argument("--effort")
+    a = p.parse_args(args[1:])
+    text = Path(a.file).read_text(encoding="utf-8")
+    fake_tokens = ["worker-start"]
+    for flag, val in (("--base-branch", a.base), ("--worktree", a.worktree), ("--repo", a.repo),
+                      ("--environment", a.host), ("--agent", a.agent), ("--model", a.model), ("--effort", a.effort)):
+        if val:
+            fake_tokens += [flag, val]
+    header = fml_rules.verify_brief(text, fake_tokens, DATA, delivery_policy, ship_mode, check_cli=len(fake_tokens) > 1,
+                                    orca_repos=orca_repos)
+    print(f"ok project={header['project-id']} kind={header['kind']} delivery={header['delivery']}")
+
+
 def check_bash(cmd, cwd, inv=None):
     inv = {} if inv is None else inv
     locked = holds_lock()
@@ -859,8 +1130,12 @@ def check_bash(cmd, cwd, inv=None):
             if t[1:] not in (["inbox", "list"], ["inbox", "receipts"]):
                 deny("home writes require the supervisor lock")
         # the captain-only controls
-        if head == "fml" and len(t) > 1 and (t[1] in ("allow-edit",) or (t[1] == "lock" and "release" in t) or "--force" in t):
-            deny("`fml allow-edit`, `fml lock release` and `fml --force` are the captain's controls; run them in a normal terminal, not through the supervisor.")
+        if head == "fml" and len(t) > 1 and (
+                t[1] in ("allow-edit",)
+                or (t[1] == "lock" and "release" in t)
+                or (t[1] == "migrate" and ("--apply" in t or "--rollback" in t))
+                or "--force" in t):
+            deny("`fml allow-edit`, `fml lock release`, `fml migrate --apply/--rollback` and `fml --force` are the captain's controls; run them in a normal terminal, not through the supervisor.")
         if ".fml-exceptions" in rest or ".fml-managed" in rest:
             deny("the supervisor's edit exceptions and managed-file records are the captain's to change.")
         orch = None
@@ -901,15 +1176,7 @@ def check_bash(cmd, cwd, inv=None):
             if len(t) > 2 and t[1] == "terminal" and t[2] == "send":
                 deny("never type into another terminal; steer workers with `orchestration send`.")
             if orch in ("worker-start", "send", "reply", "dispatch", "task-create", "gate-resolve"):
-                text = brief_text(t, eff)
-                ship = re.search(r"^[ \t]*ship\b", text, re.M | re.I)
-                promote = orch == "send" and ("--subject=promote" in t or ("--subject", "promote") in zip(t, t[1:]))
-                if promote and not ship:
-                    deny("promotion needs a ship brief")
-                if (orch in ("worker-start", "task-create") and "--task" not in t or
-                        orch in ("dispatch", "worker-start") and ship or promote):
-                    brief_gate(text, t)
-                landing_gate(text)
+                enforce_rule_admission(orch, t, eff)
             if head.lower() in ("orca", "orca-dev", "orca-ide", "orca.exe", "orca.cmd"):
                 target = shutil.which(t[0]) if "/" not in t[0] else t[0]
                 if (target and CLI and real(target, eff) != CLI) or (not CLI and os.environ.get("ORCA_CLI_COMMAND")):
@@ -1216,6 +1483,8 @@ def valid_result(args, data):
                         and identifier(w.get("state")) for w in data["workers"])
                 and (data.get("nextCursor") is None or isinstance(data["nextCursor"], str)
                      and bool(data["nextCursor"])))
+    if op == "repo":
+        return isinstance(data.get("repos"), list) and all(isinstance(r, dict) for r in data["repos"])
     if op == "task-list":
         return isinstance(data.get("tasks"), list) and all(
             isinstance(t, dict) and identifier(t.get("taskId") or t.get("id")) for t in data["tasks"])
@@ -1570,6 +1839,10 @@ def main(argv):
         return lock_command(argv[2] if len(argv) > 2 else "status")
     if cmd == "session-line":
         return session_line("--hook" in argv)
+    if cmd == "context":
+        return context_command("--hook" in argv)
+    if cmd == "migrate":
+        return migrate_command(argv[2:])
     if cmd == "cli":
         if not CLI or not os.path.isfile(CLI) or not os.access(CLI, os.X_OK) or real(CLI) != CLI:
             deny("Orca CLI unavailable; check selected executable")
@@ -1597,6 +1870,13 @@ def main(argv):
         return
     if cmd == "backlog":
         return backlog_context()
+    if cmd == "brief":
+        try:
+            return brief_command(argv[2:])
+        except (OSError, ValueError, SystemExit) as exc:
+            if isinstance(exc, SystemExit):
+                raise
+            deny(str(exc))
     if cmd in ("hold", "answer", "inbox", "verify"):
         try:
             if cmd == "verify":

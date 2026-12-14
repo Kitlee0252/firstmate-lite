@@ -7,11 +7,15 @@ baseline; the real first-turn token counts come from the prototype session's
 measurement (same model, tools off) recorded in the notes below.
 """
 import math
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CANON_HOME_LABEL = "/home/user/home/projects/firstmate-lite"
 
 
 def est(text):
@@ -49,9 +53,52 @@ def rows():
     refs = of(*sorted(sk.rglob("*.md")))
     cmds = {n: of(ROOT / "skills" / n / "SKILL.md") for n in
             ["stow", "bearings", "ahoy", "quiet", "afk", "lavish-url", "update-lite"]}
-    ctrl = of(ROOT / "bin/fml", ROOT / "bin/fml-guard.py", ROOT / "install.sh", ROOT / "skills/update-lite/scripts/upstream.py")
+    ctrl = of(
+        ROOT / "bin/fml",
+        ROOT / "bin/fml-guard.py",
+        ROOT / "bin/fml_rules.py",
+        ROOT / "bin/fml_memory.py",
+        ROOT / "install.sh",
+        ROOT / "skills/update-lite/scripts/upstream.py",
+    )
     fm = (52420, 13105)  # Fixed baseline, independent of other local checkouts.
     return core, (desc_b, desc_t), dispatch, refs, cmds, ctrl, fm
+
+
+def startup_budget_rows():
+    """Cross-platform deterministic Tier0 own-payload bytes (fixed synthetic project root, fixed CLI env)."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import bench_context
+
+    static = bench_context.own_static_bytes(ROOT)
+    synth_proj_root = Path("/opt/fml-synth/projects")
+    rows_out = []
+    for name, migrate in (("empty", False), ("short", False), ("long_cjk", False), ("long_cjk", True)):
+        with tempfile.TemporaryDirectory(prefix="fml-sz-") as tmp:
+            t = Path(tmp).resolve()
+            home = t / "home"
+            (home / "data").mkdir(parents=True)
+            (home / "state").mkdir(parents=True)
+            (home / "AGENTS.md").write_bytes((ROOT / "home/AGENTS.md").read_bytes())
+            files, _ = bench_context._build_fixture_files(name, synth_proj_root)
+            for rel, content in files.items():
+                if content is not None:
+                    dest = home / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(content, encoding="utf-8")
+            env = bench_context.clean_env(FML_HOME=home, HOME=t, ORCA_CLI_COMMAND="/nonexistent/orca")
+            if migrate:
+                subprocess.run([str(ROOT / "bin/fml"), "migrate", "--apply"], env=env, check=True, capture_output=True)
+            out = subprocess.check_output([str(ROOT / "bin/fml"), "context"], env=env).decode("utf-8")
+            # Normalize only temp home prefix so macOS and Ubuntu CI produce identical byte counts.
+            norm_out = out.replace(str(home), CANON_HOME_LABEL)
+            ctx_b = len(norm_out.encode("utf-8"))
+            pr1_b = bench_context.simulate_pr1_context_bytes(home)
+            pr1_b += len(CANON_HOME_LABEL.encode("utf-8")) - len(str(home).encode("utf-8"))
+            own_b = static["core_dedup_bytes"] + static["skill_index_bytes"] + ctx_b
+            pr1_own = static["core_dedup_bytes"] + static["skill_index_bytes"] + pr1_b
+            rows_out.append((name, "migrated" if migrate else "legacy", ctx_b, own_b, pr1_own))
+    return static, rows_out
 
 
 def render():
@@ -94,7 +141,22 @@ def render():
         "| Component | Bytes |",
         "| --- | ---: |",
         f"| Old prototype `pm.py` + `ledger.py` + `upstream.py` (leases, sqlite, 5 hooks, modes) | {OLD['control_plane'][0]:,} |",
-        f"| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `install.sh` + `upstream.py` (session lock, installer, upstream diff) | {ctrl[0]:,} |",
+        f"| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `install.sh` + `upstream.py` (lock, rules, tiering, installer, upstream diff) | {ctrl[0]:,} |",
+        "",
+        "## Startup own-payload budget (<= 10,000 UTF-8 bytes, offline)",
+        "",
+        "Deduplicated core (`home/AGENTS.md`; `home/CLAUDE.md` is `@AGENTS.md`) + 8 own skill descriptions + Tier0 `fml context` (stable prefs & project index before dynamic lock/mode/recovery flags). Excludes harness/system/tool definitions and Orca skill index (reported separately as `UNTESTED`).",
+        "",
+        "| Synthetic fixture | Layout | `fml context` | Own startup total | PR1 equiv total | <= 10,000 B |",
+        "| --- | --- | ---: | ---: | ---: | --- |",
+    ]
+    static, budget_rows = startup_budget_rows()
+    for name, layout, ctx_b, own_b, pr1_own in budget_rows:
+        gate = "PASS" if own_b <= 10000 else "FAIL"
+        lines.append(f"| `{name}` | {layout} | {ctx_b:,} B | {own_b:,} B | {pr1_own:,} B | {gate} |")
+    lines += [
+        "",
+        f"Static own floor: core (dedup) {static['core_dedup_bytes']:,} B + {static['skill_count']} skill descriptions {static['skill_index_bytes']:,} B = {static['core_dedup_bytes'] + static['skill_index_bytes']:,} B. Real-model token benchmarks (`tests/bench_context.py --live`) are `UNTESTED` (no paid model budget authorized).",
         "",
         "## Measured first-turn tokens (prototype session, claude-opus-5-5, tools off)",
         "",

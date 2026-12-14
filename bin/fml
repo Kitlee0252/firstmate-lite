@@ -9,6 +9,8 @@
 #   fml inbox note TEXT | list | reply [--] ID [--] TEXT... | reply ID - (stdin) | receipts
 #   fml hold ID TEXT [--until YYYY-MM-DD] | answer ID TEXT [--release]
 #   fml verify ready|landed PROJECT BASE BRANCH SHA [PR_URL]
+#   fml brief build|verify ... build or verify a rule-closed worker brief
+#   fml migrate --dry-run|--apply|--rollback  explicit lossless memory migration
 #   fml home                   print the supervisor home path
 #   fml hook <event>           harness hook entry (pretool|posttool|sessionstart|stop)
 #   fml allow-edit <abs path>  captain only: let the supervisor edit one path (hard rule 1 exception)
@@ -56,10 +58,12 @@ refresh_contract() {
 read_dirs() {
   REPO_SKILLS="$REPO/skills"
   [ -d "$REPO_SKILLS" ] && printf '%s\n' "$REPO_SKILLS" # skills are links into the repo; references must be readable
-  [ -f "$DATA/captain.md" ] || return 0
+  src="$DATA/captain.md"
+  [ -f "$DATA/projects.md" ] && src="$DATA/projects.md"
+  [ -f "$src" ] || return 0
   awk '/^## /{s=$0; next}
-       s=="## Projects" && /^\// {sub(/[ \t]*\|.*/,""); print}
-       s=="## Read access" && /^[-*][ \t]+\// {sub(/^[-*][ \t]+/,""); sub(/[ \t]+$/,""); print}' "$DATA/captain.md" |
+       (s=="## Projects" || s=="") && /^\// {sub(/[ \t]*\|.*/,""); print}
+       s=="## Read access" && /^[-*][ \t]+\// {sub(/^[-*][ \t]+/,""); sub(/[ \t]+$/,""); print}' "$src" |
     while IFS= read -r d; do
       case $d in *\"*|*\\*) continue ;; esac
       [ -d "$d" ] && printf '%s\n' "$d"
@@ -84,28 +88,8 @@ sync_read_access() {
   { [ -f "$man" ] && awk '$1!="settings.local.json"' "$man"; echo "settings.local.json $(hash_of "$f")"; } > "$man.new" && mv "$man.new" "$man"
 }
 
-section() { # print a "## heading" block of a file, without its trailing blank lines
-  awk -v h="$2" '/^## /{p=($0==h)} p' "$1" 2>/dev/null
-}
-
 cmd_context() {
-  echo "=== FML CONTEXT (home: $HOME_DIR) ==="
-  guard session-line "$@" || die "cannot verify session"
-  if [ -f "$DATA/captain.md" ]; then echo "--- data/captain.md"; head -c 14000 "$DATA/captain.md"
-    if [ "$(wc -c < "$DATA/captain.md")" -gt 14000 ]; then # never lose the project table to truncation
-      echo; echo "[captain.md truncated at 14000 bytes; open the file for the rest. Projects table:]"; section "$DATA/captain.md" "## Projects"
-    fi
-  else echo "--- data/captain.md ABSENT: built-in defaults (call the user captain); example in the repo's home/data.example/"; fi
-  if [ -f "$DATA/backlog.md" ]; then
-    echo "--- data/backlog.md (held decisions and open work)"
-
-  else echo "--- data/backlog.md ABSENT: no recorded work"; fi
-  guard backlog || die "cannot read backlog"
-  if [ -f "$DATA/learnings.md" ]; then echo "--- data/learnings.md"; head -c 3000 "$DATA/learnings.md"
-  else echo "--- data/learnings.md ABSENT: none captured"; fi
-  if [ -f "$STATE/quiet" ]; then echo "--- MODE quiet (state/quiet)"; cat "$STATE/quiet"; fi
-  if [ -f "$STATE/afk.md" ]; then echo "--- MODE afk (state/afk.md)"; cat "$STATE/afk.md"; fi
-  echo "=== END FML CONTEXT ==="
+  guard context "$@" || die "cannot render context"
 }
 
 # One per-session watcher, also restarted by trusted SessionStart and Stop hooks.
@@ -173,7 +157,7 @@ case "${1:-}" in
       fi
     fi
     guard "$@" ;;
-  hold|answer|inbox|verify|ensure|watch|cleanup) guard "$@" ;;
+  hold|answer|inbox|verify|brief|migrate|ensure|watch|cleanup) guard "$@" ;;
   allow-edit) shift; case "$#:${1:-}" in 1:/*) ;; *) die "usage: fml allow-edit <absolute path>" ;; esac
     mkdir -p "$HOME_DIR" && echo "$1" >> "$HOME_DIR/.fml-exceptions" && echo "supervisor may edit $1 (listed in $HOME_DIR/.fml-exceptions)" ;;
   -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;

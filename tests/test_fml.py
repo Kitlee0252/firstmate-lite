@@ -74,12 +74,15 @@ class Fml(unittest.TestCase):
     def test_codex_context_tracks_only_the_launch_lock(self):
         self.stub.write_text(
             '#!/bin/sh\nexport CODEX_SANDBOX=seatbelt\n'
-            'fml context | head -2\necho "1 codex 1" > state/session.lock\nfml context | head -2\n'
+            'fml context | grep -F -- "--- SESSION:"\n'
+            'echo "1 codex 1" > state/session.lock\n'
+            'fml context | grep -F -- "--- SESSION:"\n'
         )
         p = self.fml("codex", env={**self.env, "PATH": f"{FML.parent}:{os.environ['PATH']}"})
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("SESSION: holds the supervisor lock", p.stdout.splitlines()[1])
-        self.assertIn("SESSION: READ-ONLY", p.stdout.splitlines()[3])
+        lines = p.stdout.splitlines()
+        self.assertIn("SESSION: holds the supervisor lock", lines[0])
+        self.assertIn("SESSION: READ-ONLY", lines[1])
 
     def test_every_supported_harness_resolves_and_defaults_to_claude(self):
         env = clean_env(FML_HOME=self.home)  # no FML_CLIENT_CMD override
@@ -162,10 +165,13 @@ class Fml(unittest.TestCase):
         (self.home / "state" / "quiet").write_text("quiet since today\n")
         (self.home / "state" / "afk.md").write_text("afk: keep scout going\n")
         out = self.fml("context", "--hook").stdout
-        for want in ["Simplified Chinese", "choose A or B", "fix export", "a fact",
-                     "MODE quiet", "quiet since today", "MODE afk", "keep scout going"]:
+        for want in ["Simplified Chinese", "held_due=1", "held_due: d1", "open=1", "open: w1",
+                     "recovery_required=yes", "MODE quiet", "quiet since today",
+                     "MODE afk", "read full state/afk.md"]:
             self.assertIn(want, out)
-        self.assertNotIn("old thing", out)
+        # Tier1 learnings, full backlog body, and Done items are not injected into Tier0
+        for omit in ["old thing", "choose A or B", "fix export", "a fact"]:
+            self.assertNotIn(omit, out)
 
     def test_context_marks_a_session_without_the_lock_read_only(self):
         out = self.fml("context", "--hook").stdout
@@ -200,7 +206,8 @@ class Fml(unittest.TestCase):
         (repo / "bin").mkdir(parents=True)
         (repo / "home").mkdir()
         shutil.copy(FML, repo / "bin/fml")
-        shutil.copy(ROOT / "bin/fml-guard.py", repo / "bin/fml-guard.py")
+        for mod in ("fml-guard.py", "fml_rules.py", "fml_memory.py"):
+            shutil.copy(ROOT / "bin" / mod, repo / "bin" / mod)
         (repo / "home/AGENTS.md").write_text(text)
         link = Path(self.tmp.name) / "linkbin/fml"  # launched via a symlink, like ~/.local/bin/fml
         link.parent.mkdir(exist_ok=True)

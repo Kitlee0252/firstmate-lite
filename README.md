@@ -55,13 +55,23 @@ A live legacy lock is read-only until restart.
 Stop hooks never release it.
 Use operator-only `fml lock release` or `--force` only after independently ruling out another writer.
 For rollback, stop the session, back up private files, verify the owner has exited, reinstall the previous revision and check the managed-file warnings before restarting.
+If you ran `fml migrate --apply`, roll back the data layout with `fml migrate --rollback` (pass `--backup DIR` for a specific snapshot; refuses to overwrite post-migration edits unless `--force` is given).
 Preserve worktrees, reports and all Orca execution state.
 
-## Home layout
+## Home layout, three-tier memory and rule closure
 
 The installer copies templates from `home/` and links project skills to `skills/`.
 Git ignores the installed copies, client settings, skill links, local grants, `.fml-managed` and private `data/`, `state/` and `config/`.
-Keep personal preferences in `data/captain.md` and back up private files separately.
+Keep personal preferences and project registrations in `data/` and back up private files separately.
+Startup (`fml context`) loads Tier0 only — stable core preferences and the project index first, followed by dynamic session, supervision, recovery and mode flags — keeping the own startup payload within 10,000 UTF-8 bytes without splitting multi-byte characters or dumping full backlog/learnings into startup.
+
+- **Tier0 (startup)**: `data/captain-core.md` (core preferences) and `data/projects.md` (project index, dispatch defaults, read access). Legacy single-file `data/captain.md` remains readable as fallback until migrated; once a Tier0/Tier1 target file exists it is the single authority (no dual writes).
+- **Tier1 (on-demand & injected into briefs)**: `data/rules.md` (global mandatory rules), `data/projects/<slug>/rules.md` (per-project mandatory rules; opt out only with an explicit `rules=none` column), and `data/learnings.md` (loaded on demand, never injected at startup).
+- **Tier2 (recovery & active work)**: `data/backlog.md` (summarized as flags at startup; opened when `recovery_required` is set) and `state/afk.md` (read in full before acting when active).
+- **Rule closure**: `fml brief build --project <slug-or-path> --kind ship|scout --body FILE --out state/briefs/NAME.md` embeds exact raw UTF-8 byte slices of global and project rules; `fml brief verify --file FILE` and `fml hook pretool` enforce that block across `worker-start`, `task-create`, `dispatch`, promote, follow-up and scope-change paths.
+- **Explicit migration**: run `fml migrate --dry-run` to inspect planned splits, hashes and conflicts, `fml migrate --apply` to migrate via private backup + staging + atomic switch (keeping the original `data/captain.md` intact), and `fml migrate --rollback` to restore. `fml migrate --apply` and `--rollback` are operator-only and refused inside supervisor PreToolUse hooks.
+- **Orca guides**: load `orca skills get orchestration` / `orca-cli` compact guides once per session, fetch `--reference` sections on demand, and reload after an Orca upgrade, executable change, compaction or restart.
+
 After moving the checkout, repeat the install to refresh the launcher link.
 
 `fml` checks `FML_HOME` first, then its own checkout if both `.fml-managed` and `AGENTS.md` exist, then `~/home/projects/firstmate-lite`.
