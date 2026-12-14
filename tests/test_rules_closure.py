@@ -682,6 +682,30 @@ class RuleClosureT6(GuardBase):
                        encoding="utf-8")
         self.build_brief(brief, project="app-a", kind="ship", base="main", ok=False)
 
+    def test_unmigrated_inline_project_rules_survive_a_project_data_dir(self):
+        # Oracle: until projects.md exists captain.md is the project authority, and `fml migrate` reports an
+        # inline section next to data/projects/<slug>/rules.md as a conflict. A /stow memory.md alone must not
+        # hide the inline rule, and an extra rules.md must fail closed instead of silently replacing it.
+        import shutil
+        for name in ("projects.md", "rules.md"):
+            (self.home / "data" / name).unlink()
+        shutil.rmtree(self.home / "data" / "projects")
+        (self.home / "data" / "projects" / "app-a").mkdir(parents=True)
+        (self.home / "data" / "projects" / "app-a" / "memory.md").write_text("- knowledge\n", encoding="utf-8")
+        (self.home / "data" / "captain.md").write_text(
+            "# Captain preferences\n\n## Projects\n"
+            f"{self.proj_a} | local-only | off | clone A | app-a\n\n"
+            f"## Project rules: {self.proj_a}\nInline rule: run the schema check before commit.\n",
+            encoding="utf-8",
+        )
+        brief = self.home / "state" / "briefs" / "legacy-inline-dir.md"
+        self.build_brief(brief, project="app-a", kind="ship", base="main")
+        project_block = brief.read_text(encoding="utf-8").split(
+            "<!-- FML-PROJECT-RULES-BEGIN -->\n")[1].split("\n<!-- FML-PROJECT-RULES-END")[0]
+        self.assertIn("Inline rule: run the schema check before commit.", project_block)
+        (self.home / "data" / "projects" / "app-a" / "rules.md").write_text("- other rule\n", encoding="utf-8")
+        self.build_brief(brief, project="app-a", kind="ship", base="main", ok=False)
+
     def test_duplicate_registry_row_blocks_dispatch_but_not_read_only_commands(self):
         pf = self.home / "data" / "projects.md"
         pf.write_text(pf.read_text(encoding="utf-8").replace(

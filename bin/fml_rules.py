@@ -261,11 +261,20 @@ def load_project_rules(data_dir, entry, tiered):
         raise ValueError(f"project rules dir must not be a symlink: {entry.slug}")
     rules_file = proj_dir / "rules.md"
 
-    inline = None if tiered else _captain_project_rules(data_dir, entry)
+    # captain.md is the project authority until data/projects.md exists (a /stow memory.md alone must not
+    # hide a legacy `## Project rules:` section), so check inline sections whenever projects.md is absent.
+    registry_is_captain = not os.path.lexists(str(data_dir / "projects.md"))
+    inline = _captain_project_rules(data_dir, entry) if registry_is_captain else None
     if inline:
-        if entry.rules_decl == "rules=none" or os.path.lexists(str(rules_file)):
-            raise ValueError(f"conflict: {entry.slug} has a captain.md Project rules section "
-                             "and rules=none or data/projects rules.md")
+        if entry.rules_decl == "rules=none":
+            raise ValueError(f"conflict: {entry.slug} has a captain.md Project rules section and rules=none")
+        if os.path.lexists(str(rules_file)):
+            # Same rule as fml migrate: an identical rules.md is not a conflict, a different one is.
+            raw, sha = safe_read_bytes(rules_file, proj_root)
+            if raw != inline:
+                raise ValueError(f"conflict: {entry.slug} has a captain.md Project rules section "
+                                 "that differs from data/projects rules.md")
+            return RulesSnapshot("file", raw, sha)
         return RulesSnapshot("captain", inline, hashlib.sha256(inline).hexdigest())
 
     if os.path.lexists(str(rules_file)):
