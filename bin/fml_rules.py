@@ -43,7 +43,7 @@ class ProjectEntry:
 
 @dataclass(frozen=True)
 class RulesSnapshot:
-    mode: str        # global: file|captain|empty ; project: file|empty-v1
+    mode: str        # global: file|captain|empty ; project: file|captain|empty-v1
     raw_bytes: bytes
     sha256: str
 
@@ -230,6 +230,24 @@ def load_global_rules(data_dir):
     return RulesSnapshot("empty", b"", EMPTY_SHA256)
 
 
+def _captain_project_rules(data_dir, entry):
+    """Legacy `## Project rules: <path-or-slug>` body for entry, matched exactly as fml migrate does."""
+    cap_file = Path(data_dir) / "captain.md"
+    if not os.path.lexists(str(cap_file)):
+        return b""
+    text = cap_file.read_text(encoding="utf-8")
+    bodies = []
+    for line in text.splitlines():
+        if line.startswith("## Project rules:"):
+            key = line[len("## Project rules:"):].strip()
+            target = os.path.realpath(os.path.expanduser(key)) if key.startswith("/") else None
+            if key == entry.slug or target == entry.canonical_path:
+                bodies.append(section_body(text, line[3:]))
+    if len(bodies) > 1:
+        raise ValueError(f"duplicate captain.md Project rules sections for {entry.slug}")
+    return bodies[0].encode("utf-8") if bodies else b""
+
+
 def load_project_rules(data_dir, entry, tiered):
     """Load per-project mandatory rules. Never treat a missing expected file as empty."""
     data_dir = Path(data_dir)
@@ -242,6 +260,13 @@ def load_project_rules(data_dir, entry, tiered):
     if os.path.islink(str(proj_dir)):
         raise ValueError(f"project rules dir must not be a symlink: {entry.slug}")
     rules_file = proj_dir / "rules.md"
+
+    inline = None if tiered else _captain_project_rules(data_dir, entry)
+    if inline:
+        if entry.rules_decl == "rules=none" or os.path.lexists(str(rules_file)):
+            raise ValueError(f"conflict: {entry.slug} has a captain.md Project rules section "
+                             "and rules=none or data/projects rules.md")
+        return RulesSnapshot("captain", inline, hashlib.sha256(inline).hexdigest())
 
     if os.path.lexists(str(rules_file)):
         if entry.rules_decl == "rules=none":

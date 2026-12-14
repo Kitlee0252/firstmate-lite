@@ -652,6 +652,36 @@ class RuleClosureT6(GuardBase):
         self.build_brief(brief, project="app-a", kind="ship", base="main")
         self.assertIn("Legacy rule: never weaken assertions.", brief.read_text(encoding="utf-8"))
 
+    def test_unmigrated_home_embeds_inline_project_rules_section(self):
+        # Oracle: `fml migrate` routes a `## Project rules: <path>` section to the project's mandatory
+        # rules.md, so a legacy (or rolled-back) home must carry the same rule to the worker, never empty-v1.
+        import shutil
+        for name in ("projects.md", "rules.md"):
+            (self.home / "data" / name).unlink()
+        shutil.rmtree(self.home / "data" / "projects")
+        cap = self.home / "data" / "captain.md"
+        cap.write_text(
+            "# Captain preferences\n\n## Projects\n"
+            f"{self.proj_a} | local-only | off | clone A | app-a\n\n"
+            f"## Project rules: {self.proj_a}\nInline rule: run the schema check before commit.\n",
+            encoding="utf-8",
+        )
+        brief = self.home / "state" / "briefs" / "legacy-inline.md"
+        self.build_brief(brief, project="app-a", kind="ship", base="main")
+        text = brief.read_text(encoding="utf-8")
+        self.assertNotIn("project-rules-mode: empty-v1", text)
+        project_block = text.split("<!-- FML-PROJECT-RULES-BEGIN -->\n")[1].split("\n<!-- FML-PROJECT-RULES-END")[0]
+        self.assertIn("Inline rule: run the schema check before commit.", project_block)
+        cmd = (f"orca orchestration worker-start --environment local --spec-file {brief} "
+               f"--worktree new-child --repo path:{self.proj_a} --base-branch main")
+        self.allowed(self.bash(cmd))
+        cap.write_text(cap.read_text(encoding="utf-8").replace("schema check", "lint"), encoding="utf-8")
+        self.denied(self.bash(cmd))
+        # An inline section contradicting an explicit rules=none declaration fails closed.
+        cap.write_text(cap.read_text(encoding="utf-8").replace("clone A | app-a", "clone A | app-a | rules=none"),
+                       encoding="utf-8")
+        self.build_brief(brief, project="app-a", kind="ship", base="main", ok=False)
+
     def test_duplicate_registry_row_blocks_dispatch_but_not_read_only_commands(self):
         pf = self.home / "data" / "projects.md"
         pf.write_text(pf.read_text(encoding="utf-8").replace(
