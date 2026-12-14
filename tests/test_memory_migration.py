@@ -210,15 +210,23 @@ class MemoryTieringAndMigrationT7(GuardBase):
         self.assertEqual(conflict.returncode, 3, conflict.stderr + conflict.stdout)
         self.assertEqual(core_path.read_text(encoding="utf-8"), "# Hand edited core\n- Custom pref\n")
 
-        # 7) Rollback restores pre-migration authority while preserving hand-edited file (unless --force)
+        # 7) Rollback refuses while a managed file is hand-edited and changes nothing
+        manifest = self.home / "data" / ".fml-migration.json"
+        layout = {p: p.read_bytes() for p in (core_path, self.home / "data" / "projects.md", manifest)}
         rb = run([FML, "migrate", "--rollback"], env=self.env)
+        self.assertEqual(rb.returncode, 3, rb.stderr + rb.stdout)
+        self.assertIn("captain-core.md", rb.stderr)
+        self.assertEqual({p: p.read_bytes() for p in layout}, layout)
+
+        # --force rollback discards the edit and restores working legacy admission
+        rb = run([FML, "migrate", "--rollback", "--force"], env=self.env)
         self.assertEqual(rb.returncode, 0, rb.stderr + rb.stdout)
-        self.assertFalse((self.home / "data" / "projects.md").exists())
-        self.assertFalse((self.home / "data" / "rules.md").exists())
-        self.assertFalse((self.home / "data" / ".fml-migration.json").exists())
-        # Hand-edited captain-core.md preserved on safe rollback
-        self.assertTrue(core_path.exists())
-        self.assertEqual(core_path.read_text(encoding="utf-8"), "# Hand edited core\n- Custom pref\n")
+        for name in ("projects.md", "rules.md", "captain-core.md", ".fml-migration.json"):
+            self.assertFalse((self.home / "data" / name).exists(), name)
+        for proj in (p1, p2):
+            ok = run([FML, "brief", "build", "--project", str(proj), "--kind", "ship", "--base", "main",
+                      "--agent", "codex", "--model", "model-ship", "--effort", "high"], env=self.env)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
         # Original captain.md still intact byte-for-byte
         self.assertEqual(hashlib.sha256((self.home / "data" / "captain.md").read_bytes()).hexdigest(),
                          pre_data_snap["data/captain.md"])

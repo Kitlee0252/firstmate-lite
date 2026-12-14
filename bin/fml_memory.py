@@ -653,26 +653,28 @@ def rollback_migration(data_dir, state_dir, backup_arg=None, force=False):
             print(f"backup integrity check failed for {rel}", file=sys.stderr)
             return 1
 
-    kept = []
-    removed = []
     preexisting = set(manifest.get("preexisting_files", []))
-    for rel, expected_sha in manifest.get("managed_files", {}).items():
+    owned = [rel for rel in manifest.get("managed_files", {})
+             if rel not in preexisting and (data_dir / rel).exists()]
+    edited = [rel for rel in owned if sha256_file(data_dir / rel) != manifest["managed_files"][rel]]
+    if edited and not force:
+        for rel in edited:
+            print(f"refusing rollback: data/{rel} was edited after migration "
+                  "(review it, then pass --force to discard the edit)", file=sys.stderr)
+        return 3
+
+    removed = []
+    for rel in owned:
         target = data_dir / rel
-        if not target.exists() or rel in preexisting:
-            continue
-        if force or sha256_file(target) == expected_sha:
-            target.unlink()
-            removed.append(rel)
-            parent = target.parent
-            while parent != data_dir and parent.is_dir():
-                try:
-                    parent.rmdir()
-                except OSError:
-                    break
-                parent = parent.parent
-        else:
-            kept.append(rel)
-            print(f"warn: keeping hand-edited data/{rel} (pass --force to remove)", file=sys.stderr)
+        target.unlink()
+        removed.append(rel)
+        parent = target.parent
+        while parent != data_dir and parent.is_dir():
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
 
     # Restore original captain.md if missing or altered (and backup has it)
     if "captain.md" in bman.get("files", {}):
@@ -682,7 +684,7 @@ def rollback_migration(data_dir, state_dir, backup_arg=None, force=False):
             _atomic_write_bytes(cap, bcap.read_bytes(), mode=0o600)
 
     manifest_path.unlink()
-    print(f"rolled back migration: removed={len(removed)} kept_hand_edited={len(kept)}")
+    print(f"rolled back migration: removed={len(removed)} discarded_edits={len(edited)}")
     return 0
 
 
