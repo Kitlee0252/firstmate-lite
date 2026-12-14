@@ -242,15 +242,15 @@ def update_goal_link(
         prev_refs = []
         if found_old:
             kept = found_old
-            for r in RUN_TOKEN_RE.findall(found_old):
-                if r != run_id:
-                    preserved_runs.add(r)
             pm = PREV_TAG_RE.search(found_old)
             if pm:
                 prev_refs.extend(ref for ref in pm.group(1).split(",") if ref)
             om = OWNER_RE.search(found_old)
             if om and om.groups() != (run_id, task_id, dispatch_id):
                 prev_refs.append("/".join(om.groups()))
+            rm = RUNS_TAG_RE.search(found_old)
+            structured = (rm.group(1).split(",") if rm else []) + [ref.split("/")[0] for ref in prev_refs]
+            preserved_runs = {r for r in structured if r.startswith("run_") and r != run_id}
             kept = re.sub(r"\s*" + OWNER_RE.pattern + r"\.?", "", kept)
             kept = LINK_TOKEN_RE.sub("", kept).strip()
 

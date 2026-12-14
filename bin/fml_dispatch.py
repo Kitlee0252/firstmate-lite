@@ -184,8 +184,8 @@ def check_retry_placement(dispatch_id, on_vals, env_vals, orca_json_fn):
         )
     if not orig_host or not isinstance(orig_host, str):
         raise ValueError(
-            f"cannot determine original host of dispatch {dispatch_id} from worker-show; fail closed "
-            "(retry with an explicit placement only after confirming where it ran)"
+            f"refusing retry of dispatch {dispatch_id}: cannot determine original host from worker-show "
+            "(no projection.host.id or server.name); start a new dispatch without --retry-of instead"
         )
     if orig_host != "local":
         if not on_vals or on_vals[0] != orig_host:
