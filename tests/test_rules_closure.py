@@ -572,6 +572,11 @@ class RuleClosureT6(GuardBase):
         self.show_worker("ctx_1", "succeeded", handle=None)
         self.denied(self.bash(promote), "exactly one resolvable local terminal")
         self.denied(self.bash(followup), "exactly one resolvable local terminal")
+        self.show_worker("ctx_1", "succeeded")
+        self.terminal_file.write_text(json.dumps({"ok": False, "error": {"message": "terminal_not_found"}}),
+                                      encoding="utf-8")
+        self.denied(self.bash(promote))
+        self.denied(self.bash(followup))
         self.denied(self.bash(f"orca orchestration send --to term_1 --subject promote --body-file {brief}"),
                     "cannot verify target dispatch")
 

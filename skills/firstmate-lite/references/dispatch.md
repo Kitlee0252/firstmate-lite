@@ -55,4 +55,5 @@ Native `--task` reuses the recorded spec, so inspect that task and its route bef
 Use `orca orchestration task-create --spec-file FILE --deps '["task_a"]'` for real dependencies.
 On a wake inspect `task-list --run R --ready` and start authorized ready tasks with `worker-start --environment local --task T --worktree SELECTOR --agent A` (a ship on a new worktree also repeats the brief's `--repo` and `--base-branch`; a retry is `--task T --retry-of D`).
 For authorized promotion use `send --to dispatch:D --subject promote --body-file FILE` with the replacement contract, original base and scratch inventory.
+A rule-checked promotion or full-brief follow-up must land in the brief's project: the hook resolves dispatch D's live terminal worktree and refuses when it is another project's or when D's terminal was released or closed; then start a new isolated ship or scout instead.
 Keep a shared scout workspace read-only and use a new isolated ship in that case.
