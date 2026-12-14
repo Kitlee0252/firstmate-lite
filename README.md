@@ -43,7 +43,9 @@ Failure does not select a different build.
 Static read permissions remain limited to existing commands and do not automatically extend to custom executables.
 Windows is outside the supported launcher platforms.
 
-Check the mode in `fml context` or run `fml status` for a read-only summary of scoped Runs.
+Check the mode in `fml context` or run `fml status [--project ID|--run ID] [--json]` for a read-only summary of scoped Runs (shared with the home watcher; never consumes mail or adopts unowned external runs; text output stays `<= 1024` UTF-8 bytes with errors and unresolved intents never truncated).
+Use `fml dispatch --project ID --brief FILE --goal ID [--json]` for rule-closed dispatch with a `0600` UUIDv4 WAL under `state/intents/`, structured receipt parsing and cross-system `data/backlog.md` links (no runtime state mirroring). Reconcile interrupted dispatches with `fml recover [ID|--all] [--execute]` and release settled workers safely with `fml release --dispatch ID`.
+Claude and Codex `posttool` hooks stay active conservatively (deduplicating already-linked dispatches) until real isolated Orca recovery scenarios are verified.
 A managed terminal must match the live runtime, writable pane, harness and home.
 In external or degraded mode there is no promise of automatic wake-up.
 Only dispatch with explicit manual supervision and continue on the next interaction.
@@ -55,7 +57,7 @@ A live legacy lock is read-only until restart.
 Stop hooks never release it.
 Use operator-only `fml lock release` or `--force` only after independently ruling out another writer.
 For rollback, stop the session, back up private files, verify the owner has exited, reinstall the previous revision and check the managed-file warnings before restarting.
-If you ran `fml migrate --apply`, roll back the data layout with `fml migrate --rollback` (pass `--backup DIR` for a specific snapshot; refuses to overwrite post-migration edits unless `--force` is given).
+If you ran `fml migrate --apply`, roll back the data layout with `fml migrate --rollback` (pass `--backup DIR` for a specific snapshot; refuses to overwrite post-migration edits unless `--force` is given). The same `--dry-run`, `--apply` and `--rollback` workflow supports `--backlog` (`fml migrate --backlog --dry-run|--apply|--rollback`) to strip legacy `auto-recorded` mirror boilerplate from `data/backlog.md` while keeping all Run/Task/Dispatch/review/held links intact.
 Preserve worktrees, reports and all Orca execution state.
 
 ## Home layout, three-tier memory and rule closure

@@ -206,7 +206,7 @@ class Fml(unittest.TestCase):
         (repo / "bin").mkdir(parents=True)
         (repo / "home").mkdir()
         shutil.copy(FML, repo / "bin/fml")
-        for mod in ("fml-guard.py", "fml_rules.py", "fml_memory.py"):
+        for mod in ("fml-guard.py", "fml_rules.py", "fml_memory.py", "fml_state.py", "fml_dispatch.py"):
             shutil.copy(ROOT / "bin" / mod, repo / "bin" / mod)
         (repo / "home/AGENTS.md").write_text(text)
         link = Path(self.tmp.name) / "linkbin/fml"  # launched via a symlink, like ~/.local/bin/fml

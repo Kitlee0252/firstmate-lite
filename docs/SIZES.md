@@ -19,10 +19,10 @@ New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,440 bytes larger
 | Step | Bytes | ~Tokens |
 | --- | ---: | ---: |
 | Old prototype, first dispatch (core + global + dispatch + policies + delivery refs) | 15,033 B | ~5,941 |
-| **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 13,577 B | ~3,395 |
-| firstmate-lite playbook, all four files | 20,067 B | ~5,018 |
+| **firstmate-lite**, first dispatch (core + firstmate-lite SKILL + dispatch.md) | 14,784 B | ~3,696 |
+| firstmate-lite playbook, all four files | 23,708 B | ~5,928 |
 | `/stow` (loaded only when invoked) | 2,992 B | ~748 |
-| `/bearings` (loaded only when invoked) | 1,857 B | ~465 |
+| `/bearings` (loaded only when invoked) | 1,969 B | ~493 |
 | `/ahoy` (loaded only when invoked) | 982 B | ~246 |
 | `/quiet` (loaded only when invoked) | 1,134 B | ~284 |
 | `/afk` (loaded only when invoked) | 2,490 B | ~623 |
@@ -34,7 +34,7 @@ New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,440 bytes larger
 | Component | Bytes |
 | --- | ---: |
 | Old prototype `pm.py` + `ledger.py` + `upstream.py` (leases, sqlite, 5 hooks, modes) | 39,895 |
-| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `install.sh` + `upstream.py` (lock, rules, tiering, installer, upstream diff) | 174,295 |
+| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `bin/fml_state.py` + `bin/fml_dispatch.py` + `install.sh` + `upstream.py` (lock, rules, tiering, state/WAL dispatch, installer, upstream diff) | 261,147 |
 
 ## Startup own-payload budget (<= 10,000 UTF-8 bytes, offline)
 

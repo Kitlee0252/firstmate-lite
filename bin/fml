@@ -2,7 +2,7 @@
 # fml - firstmate-lite supervisor, private context and home lock.
 #   fml [claude|codex|agy|gemini] [--force] [--dry-run] [-- harness args...]
 #   fml context [--hook]       print captain prefs, held decisions, open work, mode (--hook claims a free lock first)
-#   fml status                 read-only Run coverage and supervision mode
+#   fml status [--project ID|--run ID] [--json]  read-only scoped Run coverage and supervision mode
 #   fml cli                    selected Orca executable (one path)
 #   fml cleanup --check TASK   read-only delivery candidate, never removes a workspace
 #   fml lock status|release    inspect or clear the per-home session lock
@@ -10,7 +10,10 @@
 #   fml hold ID TEXT [--until YYYY-MM-DD] | answer ID TEXT [--release]
 #   fml verify ready|landed PROJECT BASE BRANCH SHA [PR_URL]
 #   fml brief build|verify ... build or verify a rule-closed worker brief
-#   fml migrate --dry-run|--apply|--rollback  explicit lossless memory migration
+#   fml dispatch ...           rule-closed worker dispatch with UUIDv4 WAL and backlog link
+#   fml recover [ID|--all] [--execute]  recover unresolved WAL intents without duplicate dispatch
+#   fml release --dispatch ID  safely release a settled worker (handles release_unknown/pending)
+#   fml migrate [--backlog] --dry-run|--apply|--rollback  explicit lossless migration
 #   fml home                   print the supervisor home path
 #   fml hook <event>           harness hook entry (pretool|posttool|sessionstart|stop)
 #   fml allow-edit <abs path>  captain only: let the supervisor edit one path (hard rule 1 exception)
@@ -157,9 +160,9 @@ case "${1:-}" in
       fi
     fi
     guard "$@" ;;
-  hold|answer|inbox|verify|brief|migrate|ensure|watch|cleanup) guard "$@" ;;
+  hold|answer|inbox|verify|brief|dispatch|recover|release|migrate|ensure|watch|cleanup) guard "$@" ;;
   allow-edit) shift; case "$#:${1:-}" in 1:/*) ;; *) die "usage: fml allow-edit <absolute path>" ;; esac
     mkdir -p "$HOME_DIR" && echo "$1" >> "$HOME_DIR/.fml-exceptions" && echo "supervisor may edit $1 (listed in $HOME_DIR/.fml-exceptions)" ;;
-  -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) launch "$@" ;;
 esac

@@ -7,7 +7,7 @@ description: Fresh read-only status snapshot of the captain's work for a firstma
 
 Read-only: do not dispatch, steer, answer asks, merge, clean up or edit backlog. Resume in one read.
 
-1. **Gather, bounded.** `fml context`; then Orca for this home's current and recorded open runs only (`orchestration`: `run-current`, then `task-list`, `worker-list`, `gate-list` for that run); `worker-read --dispatch <id> --limit 20` only where evidence is missing. For each reported PR or branch check current state with `gh-axi`/`git`. Count only work you can tie to this home; do not consume other sessions' mail. Say which sources you could not see.
+1. **Gather, bounded.** `fml context` and `fml status --json` (or `--project ID` / `--run ID`; shares the scoped read-only query engine, never consumes mail or adopts unowned external runs); then Orca `gate-list --run <id>` for this home's active runs and `worker-read --dispatch <id> --limit 20` only where evidence is missing. For each reported PR or branch check current state with `gh-axi`/`git`. Count only work you can tie to this home; do not consume other sessions' mail. Say which sources you could not see and surface any unresolved `state/intents/` items.
 2. **Reconcile** backlog entries against that evidence; inspect dated deferrals and recent Done rows in data/backlog.md, name every mismatch instead of silently fixing it.
 3. **Reply with four sections, decisions first, plain outcomes (no task ids, no worker jargon, full PR URLs):**
    1. **Needs your decision**: only what the captain must decide, with a recommendation, the cost of waiting and the blocked work.

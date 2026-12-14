@@ -147,15 +147,46 @@ def _render_project_index(data_dir, fml_rules):
     return header + "".join(lines)
 
 
+def _scan_pending_intents(state_dir):
+    idir = Path(state_dir) / "intents"
+    if not idir.exists():
+        return 0, False
+    if idir.is_symlink() or not idir.is_dir():
+        return 0, True
+    count = 0
+    unreadable = False
+    for p in sorted(idir.glob("*.json")):
+        if p.is_symlink() or not p.is_file():
+            unreadable = True
+            continue
+        try:
+            obj = json.loads(p.read_bytes().decode("utf-8"))
+            if not isinstance(obj, dict) or "intent_id" not in obj:
+                unreadable = True
+                continue
+            if obj.get("phase") in ("prepared", "submitting", "unknown"):
+                count += 1
+        except (OSError, ValueError):
+            unreadable = True
+    return count, unreadable
+
+
 def _backlog_meta(data_dir, state_dir, until_fn, pending_fn):
     """Produce compact recovery/backlog meta without dumping dynamic backlog text."""
     book = Path(data_dir) / "backlog.md"
     notes = pending_fn()
     afk_active = (Path(state_dir) / "afk.md").is_file()
+    pending_intents, intents_err = _scan_pending_intents(state_dir)
+    intent_tag = (
+        f" pending_intents={pending_intents}" if pending_intents
+        else (" pending_intents=unknown" if intents_err else "")
+    )
 
     if not book.exists():
-        req = "yes" if (notes or afk_active) else "no"
-        lines = [f"--- data/backlog.md ABSENT: no recorded work (pending_notes={len(notes)} recovery_required={req})"]
+        req = "unknown" if intents_err else ("yes" if (notes or afk_active or pending_intents) else "no")
+        lines = [f"--- data/backlog.md ABSENT: no recorded work (pending_notes={len(notes)}{intent_tag} recovery_required={req})"]
+        if pending_intents or intents_err:
+            lines.append("unresolved dispatch intents in state/intents/ (run fml recover)")
         if notes:
             ids = " ".join(p.stem for p in notes[:8])
             lines.append(f"{len(notes)} pending notes (fml inbox list): {ids}")
@@ -166,8 +197,8 @@ def _backlog_meta(data_dir, state_dir, until_fn, pending_fn):
         text = raw.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return (
-            "--- Tier2 recovery: recovery_required=unknown "
-            "(data/backlog.md unreadable or invalid UTF-8; inspect data/backlog.md before acting)\n"
+            "--- Tier2 recovery: recovery_required=unknown"
+            f"{intent_tag} (data/backlog.md unreadable or invalid UTF-8; inspect data/backlog.md before acting)\n"
         )
 
     held_due = []
@@ -197,11 +228,13 @@ def _backlog_meta(data_dir, state_dir, until_fn, pending_fn):
             if om:
                 runs.add(om.group(1))
 
-    req = "yes" if (held_due or open_ids or runs or notes or afk_active) else "no"
+    req = "unknown" if intents_err else ("yes" if (held_due or open_ids or runs or notes or afk_active or pending_intents) else "no")
     out = [
         f"--- Tier2 recovery: held_due={len(held_due)} held_deferred={held_deferred} "
-        f"open={len(open_ids)} runs={len(runs)} pending_notes={len(notes)} recovery_required={req}"
+        f"open={len(open_ids)} runs={len(runs)} pending_notes={len(notes)}{intent_tag} recovery_required={req}"
     ]
+    if pending_intents or intents_err:
+        out.append(f"pending_intents: {pending_intents if not intents_err else 'unknown'} (run fml recover)")
     if held_due:
         preview = ", ".join(held_due[:6])
         extra = f" (+{len(held_due) - 6} more)" if len(held_due) > 6 else ""
