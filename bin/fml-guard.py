@@ -55,6 +55,8 @@ def _load_sibling(name):
 
 fml_rules = _load_sibling("fml_rules")
 fml_memory = _load_sibling("fml_memory")
+fml_state = _load_sibling("fml_state")
+fml_dispatch = _load_sibling("fml_dispatch")
 
 ORCH_WRITE = {
     "worker-start", "send", "reply", "worker-stop", "worker-abandon", "worker-release", "worker-keep-open",
@@ -260,7 +262,7 @@ def session_lines_text(hook):
 
 def context_command(hook):
     out = fml_memory.render_context(
-        HOME, DATA, STATE, fml_rules, session_lines_text, until, pending, hook=hook
+        HOME, DATA, STATE, fml_rules, session_lines_text, until, pending, fml_state.scan_intents, hook=hook
     )
     sys.stdout.write(out)
 
@@ -271,6 +273,7 @@ def migrate_command(args):
     group.add_argument("--dry-run", "--plan", dest="dry_run", action="store_true")
     group.add_argument("--apply", action="store_true")
     group.add_argument("--rollback", action="store_true")
+    parser.add_argument("--backlog", action="store_true")
     parser.add_argument("--backup")
     parser.add_argument("--force", action="store_true")
     a = parser.parse_args(args)
@@ -290,6 +293,14 @@ def migrate_command(args):
             )
             sys.exit(75)
     try:
+        if a.backlog:
+            if a.dry_run:
+                plan = fml_state.plan_backlog_migration(DATA, STATE)
+                sys.stdout.write(fml_state.format_backlog_dry_run(plan))
+                sys.exit(0)
+            if a.apply:
+                sys.exit(fml_state.apply_backlog_migration(DATA, STATE))
+            sys.exit(fml_state.rollback_backlog_migration(DATA, STATE, backup_arg=a.backup, force=a.force))
         if a.dry_run:
             plan = fml_memory.plan_migration(DATA, STATE, fml_rules)
             sys.stdout.write(fml_memory.format_dry_run(plan))
@@ -449,7 +460,8 @@ def deny(why):
 # ---------------------------------------------------------------- PreToolUse
 
 def protected_record(p):
-    return p in {str(STATE / name) for name in ("session.lock", "watch.pid", ".watch")} or under(p, str(INBOX))
+    return (p in {str(STATE / name) for name in ("session.lock", "watch.pid", ".watch", ".intents.lock")}
+            or under(p, str(INBOX)) or under(p, str(STATE / "intents")))
 
 
 def edit_allowed(path, cwd):
@@ -991,6 +1003,15 @@ def enforce_rule_admission(orch, t, eff):
         tasks = _flag_values(t, "--task")
         retries = _flag_values(t, "--retry-of")
         runs = _flag_values(t, "--run")
+        if retries:
+            if len(retries) > 1 or not identifier(retries[0]):
+                deny("worker-start --retry-of requires one valid dispatch id")
+            try:
+                fml_dispatch.check_retry_placement(
+                    retries[0], _flag_values(t, "--on"), _flag_values(t, "--environment"), orca_json
+                )
+            except (OSError, ValueError) as exc:
+                deny(str(exc))
         if tasks or retries:
             if len(tasks) != 1 or len(retries) > 1:
                 deny("worker-start --task/--retry-of needs exactly one --task naming the stored Task")
@@ -1126,7 +1147,9 @@ def check_bash(cmd, cwd, inv=None):
             eff = real(t[1], eff)
             continue
         rest = " ".join(t)
-        if head == "fml" and not locked and t[1:2] in (["hold"], ["answer"], ["inbox"]):
+        if head == "fml" and not locked and (
+                t[1:2] in (["hold"], ["answer"], ["inbox"], ["dispatch"], ["release"])
+                or (t[1:2] == ["recover"] and "--execute" in t)):
             if t[1:] not in (["inbox", "list"], ["inbox", "receipts"]):
                 deny("home writes require the supervisor lock")
         # the captain-only controls
@@ -1177,6 +1200,17 @@ def check_bash(cmd, cwd, inv=None):
                 deny("never type into another terminal; steer workers with `orchestration send`.")
             if orch in ("worker-start", "send", "reply", "dispatch", "task-create", "gate-resolve"):
                 enforce_rule_admission(orch, t, eff)
+            if orch == "task-update" and "ready" in _flag_values(t, "--status"):
+                tids = _flag_values(t, "--id") or _flag_values(t, "--task")
+                runs = _flag_values(t, "--run")
+                if len(tids) != 1 or not identifier(tids[0]):
+                    deny("task-update --status ready requires one valid --id")
+                try:
+                    fml_dispatch.check_task_unblock_allowed(
+                        tids[0], runs[0] if len(runs) == 1 else None, orca_json
+                    )
+                except (OSError, ValueError) as exc:
+                    deny(str(exc))
             if head.lower() in ("orca", "orca-dev", "orca-ide", "orca.exe", "orca.cmd"):
                 target = shutil.which(t[0]) if "/" not in t[0] else t[0]
                 if (target and CLI and real(target, eff) != CLI) or (not CLI and os.environ.get("ORCA_CLI_COMMAND")):
@@ -1418,7 +1452,7 @@ def backlog_context():
 
 
 def posttool(payload):
-    """Every worker-start leaves a backlog line, written by code, before the model can forget."""
+    """Fallback protection (retained until live Orca recovery is proven): record unlinked worker-starts."""
     inp = payload.get("tool_input") or {}
     cmd = inp.get("command", "") if isinstance(inp.get("command", ""), str) else ""
     if "orchestration" not in cmd or "worker-start" not in cmd or not holds_lock():
@@ -1426,6 +1460,8 @@ def posttool(payload):
     resp = json.dumps(payload.get("tool_response", ""))  # real output is `dispatchId=ctx_.. taskId=..`; --json output is JSON
     ids = {k: (re.search(k + r"\W{0,6}([A-Za-z][A-Za-z0-9_]+)", resp) or [None, ""])[1] for k in ("dispatchId", "taskId", "runId")}
     if not ids["dispatchId"]:
+        return
+    if fml_state.has_linked_dispatch(BOOK, dispatch_id=ids["dispatchId"]):
         return
     line = (f"auto-recorded {time.strftime('%Y-%m-%d %H:%M')}: worker started. "
             f"owner: {ids['runId']} / {ids['taskId']} / {ids['dispatchId']}. next: supervisor, edit this line (project, mode, outcome).")
@@ -1488,6 +1524,10 @@ def valid_result(args, data):
     if op == "task-list":
         return isinstance(data.get("tasks"), list) and all(
             isinstance(t, dict) and identifier(t.get("taskId") or t.get("id")) for t in data["tasks"])
+    if op == "request-show":
+        return isinstance(data.get("requestId"), str) and data.get("state") in ("completed", "pending", "absent")
+    if op == "gate-list":
+        return isinstance(data.get("gates"), list)
     field = {"status": "runtime", "terminal": "terminal", "worktree": "worktree"}.get(op)
     return isinstance(data.get(field), dict)
 
@@ -1607,85 +1647,56 @@ def review_change(body):
         return "unverified"
 
 
-def run_snapshot(run):
-    tasks = orca_json("orchestration", "task-list", "--run", run, "--ready")
-    errors, workers, ready = set(), [], set()
-    if tasks["data"] is None:
-        errors.add("tasks-" + tasks["error_code"])
-    else:
-        ready.update(t.get("taskId") or t.get("id") for t in tasks["data"]["tasks"])
-    seen = set()
-    cursor = []
-    while True:
-        reply = orca_json("orchestration", "worker-list", "--run", run, *cursor)
-        page = reply["data"]
-        if page is None:
-            errors.add("workers-" + reply["error_code"])
-            break
-        scope = page.get("scope", {})
-        if not isinstance(scope, dict) or scope.get("source") == "all" or scope.get("runId", run) != run:
-            errors.add("workers-scope")
-            break
-        workers.extend(page["workers"])
-        token = page.get("nextCursor")
-        if not token:
-            break
-        if token in seen or len(seen) >= 1000:
-            errors.add("workers-pagination")
-            break
-        seen.add(token)
-        cursor = ["--cursor", token]
-    return dict(coverage="partial" if errors else "complete", ready=ready, workers=workers, errors=errors)
+def mode_lines_text():
+    buf = io.StringIO()
+    old = sys.stdout
+    sys.stdout = buf
+    try:
+        print_mode()
+    finally:
+        sys.stdout = old
+    return buf.getvalue()
 
 
 def work_snapshot():
-    """Read only bound or recorded Runs. Never check or acknowledge mail."""
-    current = orca_json("orchestration", "run-current")
-    errors, runs = set(), set()
-    if current["data"] is None:
-        errors.add("binding-" + current["error_code"])
-    elif current["kind"] == "ok_data":
-        if supervision()[0] == "managed":
-            runs.add(current["data"]["runId"])
-        elif os.environ.get("ORCA_TERMINAL_HANDLE"):
-            errors.add("binding-unverified")
-    due = {f"note {p.stem}" for p in pending() if p.stem.isdigit()}
-    for _, section_name, key, body in rows(read(BOOK).splitlines()):
-        if section_name not in (HELD, OPEN):
-            continue
-        owner = re.search(r"owner: (run_[\w-]+) /", body)
-        if owner:
-            runs.add(owner[1])
-        when = until(body)
-        if when and when > date.today():
-            continue
-        change = review_change(body)
-        if change == "unverified":
-            errors.add("review-" + key)
-        elif change:
-            due.add(f"review {key} {change}")
-        elif when or (section_name == OPEN and not owner and not re.search(r"\bowner:\s+\S", body)):
-            due.add(f"review {key}")
-    snapshots = {}
-    for run in sorted(runs):
-        snap = snapshots[run] = run_snapshot(run)
-        due.update(f"ready {key}" for key in snap["ready"])
-        errors.update(f"{run}/{code}" for code in snap["errors"])
-    return due, snapshots, errors
+    """Read only bound or recorded Runs via the shared fml_state query engine. Never consume mail."""
+    res = fml_state.collect_status(
+        DATA, STATE, orca_json, supervision, fml_rules,
+        pending, until, review_change, identifier,
+    )
+    snapshots = {
+        run: {
+            "coverage": snap["coverage"],
+            "ready": snap["ready_set"],
+            "workers": snap["workers_list"],
+            "errors": snap["error_codes"],
+        }
+        for run, snap in res["_snapshots"].items()
+    }
+    return res["_due"], snapshots, res["_error_codes"]
 
 
-def status_summary():
-    due, runs, errors = work_snapshot()
-    coverage = "partial" if errors else "complete" if runs else "unknown"
-    print(f"coverage={coverage} scoped_runs={len(runs)} reminders={len(due)}")
-    for run, snap in list(runs.items())[:8]:
-        print(run, snap["coverage"], f"ready={len(snap['ready'])}" if not snap["errors"] else "",
-              f"workers={len(snap['workers'])}" if not snap["errors"] else "workers=unknown")
-    if len(runs) > 8:
-        print("additional runs:", len(runs) - 8)
-    if errors:
-        print("incomplete:", *sorted(errors)[:8])
-        sys.exit(1)
+def _dispatch_ctx():
+    return {
+        "data_dir": DATA,
+        "state_dir": STATE,
+        "cli": CLI,
+        "holds_lock": holds_lock,
+        "orca_json": orca_json,
+        "orca_repos": orca_repos,
+        "delivery_policy": delivery_policy,
+        "ship_mode": ship_mode,
+        "supervision": supervision,
+        "pending": pending,
+        "until": until,
+        "review_change": review_change,
+        "identifier": identifier,
+        "dispatch_target_gate": dispatch_target_gate,
+        "landing_gate": landing_gate,
+        "fetch_stored_spec": fetch_stored_spec,
+        "fml_rules": fml_rules,
+        "fml_state": fml_state,
+    }
 
 
 def stalls(snapshots, errors, threshold):
@@ -1855,8 +1866,23 @@ def main(argv):
         except (OSError, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError):
             deny("cleanup_deferred: unverified task, delivery, archive or release; retain workspace")
     if cmd == "status":
-        print_mode()
-        return status_summary()
+        try:
+            return fml_state.status_command(
+                argv[2:], DATA, STATE, orca_json, supervision, fml_rules,
+                pending, until, review_change, identifier, mode_lines_text,
+            )
+        except (OSError, ValueError) as exc:
+            deny(str(exc))
+    if cmd in ("dispatch", "recover", "release"):
+        try:
+            fn = {
+                "dispatch": fml_dispatch.dispatch_command,
+                "recover": fml_dispatch.recover_command,
+                "release": fml_dispatch.release_command,
+            }[cmd]
+            sys.exit(fn(argv[2:], _dispatch_ctx()))
+        except (OSError, ValueError) as exc:
+            deny(str(exc))
     if cmd == "acquire":
         try:
             if argv[3] == "codex" and codex_server(argv[5:]):

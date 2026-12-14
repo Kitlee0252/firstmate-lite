@@ -147,15 +147,23 @@ def _render_project_index(data_dir, fml_rules):
     return header + "".join(lines)
 
 
-def _backlog_meta(data_dir, state_dir, until_fn, pending_fn):
+def _backlog_meta(data_dir, state_dir, until_fn, pending_fn, scan_intents_fn):
     """Produce compact recovery/backlog meta without dumping dynamic backlog text."""
     book = Path(data_dir) / "backlog.md"
     notes = pending_fn()
     afk_active = (Path(state_dir) / "afk.md").is_file()
+    _, unresolved, intent_errors = scan_intents_fn(state_dir)
+    pending_intents, intents_err = len(unresolved), bool(intent_errors)
+    intent_tag = (
+        f" pending_intents={pending_intents}" if pending_intents
+        else (" pending_intents=unknown" if intents_err else "")
+    )
 
     if not book.exists():
-        req = "yes" if (notes or afk_active) else "no"
-        lines = [f"--- data/backlog.md ABSENT: no recorded work (pending_notes={len(notes)} recovery_required={req})"]
+        req = "unknown" if intents_err else ("yes" if (notes or afk_active or pending_intents) else "no")
+        lines = [f"--- data/backlog.md ABSENT: no recorded work (pending_notes={len(notes)}{intent_tag} recovery_required={req})"]
+        if pending_intents or intents_err:
+            lines.append("unresolved dispatch intents in state/intents/ (run fml recover)")
         if notes:
             ids = " ".join(p.stem for p in notes[:8])
             lines.append(f"{len(notes)} pending notes (fml inbox list): {ids}")
@@ -166,8 +174,8 @@ def _backlog_meta(data_dir, state_dir, until_fn, pending_fn):
         text = raw.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return (
-            "--- Tier2 recovery: recovery_required=unknown "
-            "(data/backlog.md unreadable or invalid UTF-8; inspect data/backlog.md before acting)\n"
+            "--- Tier2 recovery: recovery_required=unknown"
+            f"{intent_tag} (data/backlog.md unreadable or invalid UTF-8; inspect data/backlog.md before acting)\n"
         )
 
     held_due = []
@@ -197,11 +205,13 @@ def _backlog_meta(data_dir, state_dir, until_fn, pending_fn):
             if om:
                 runs.add(om.group(1))
 
-    req = "yes" if (held_due or open_ids or runs or notes or afk_active) else "no"
+    req = "unknown" if intents_err else ("yes" if (held_due or open_ids or runs or notes or afk_active or pending_intents) else "no")
     out = [
         f"--- Tier2 recovery: held_due={len(held_due)} held_deferred={held_deferred} "
-        f"open={len(open_ids)} runs={len(runs)} pending_notes={len(notes)} recovery_required={req}"
+        f"open={len(open_ids)} runs={len(runs)} pending_notes={len(notes)}{intent_tag} recovery_required={req}"
     ]
+    if pending_intents or intents_err:
+        out.append(f"pending_intents: {pending_intents if not intents_err else 'unknown'} (run fml recover)")
     if held_due:
         preview = ", ".join(held_due[:6])
         extra = f" (+{len(held_due) - 6} more)" if len(held_due) > 6 else ""
@@ -237,7 +247,7 @@ def _modes_meta(state_dir):
     return block
 
 
-def render_context(home_dir, data_dir, state_dir, fml_rules, session_lines_fn, until_fn, pending_fn, hook=False):
+def render_context(home_dir, data_dir, state_dir, fml_rules, session_lines_fn, until_fn, pending_fn, scan_intents_fn, hook=False):
     """Render full Tier0 startup context: STABLE data first, DYNAMIC meta last (<= 3,450 B)."""
     # 1. Stable prefix first (for prompt-cache friendliness)
     head = f"=== FML CONTEXT (home: {home_dir}) ===\n"
@@ -248,7 +258,7 @@ def render_context(home_dir, data_dir, state_dir, fml_rules, session_lines_fn, u
     session_block = session_lines_fn(hook)
     if session_block and not session_block.endswith("\n"):
         session_block += "\n"
-    recovery_block = _backlog_meta(data_dir, state_dir, until_fn, pending_fn)
+    recovery_block = _backlog_meta(data_dir, state_dir, until_fn, pending_fn, scan_intents_fn)
     modes_block = _modes_meta(state_dir)
     tail = "=== END FML CONTEXT ===\n"
 

@@ -47,7 +47,8 @@ Reject escapes, symlinks, missing references and sensitive material without cons
 Check readability, sizes and SHA-256 against the complete manifest, copy approved regular files into a new `data/reports/TASK/` directory and verify the copies.
 Cite the durable report, preserving older report locations and all originals on uncertainty.
 Record an owner for every pending decision and confirm no scratch evidence is still needed.
-Use the version-matched worker teardown guide for `worker-release` only if still needed.
+Use `fml release --dispatch D [--json]` (or the version-matched worker teardown guide) only after verifying settled state and no remaining need for the terminal.
+`fml release` checks `worker-show --dispatch D --full` first (refusing active, `live`, `unverifiable` or unknown workers; returning immediately with 0 release calls if already `released`), handles `release_pending` without looping blindly, and on `release_unknown` re-inspects `worker-show` and retries at most 2 times with a fresh request (**never** `--retry-request`, which replays the old receipt).
 A settled worker may still be running.
 A pending, retained, unknown or failed release never establishes destruction.
 Do not repeat a confirmed release or blindly retry.

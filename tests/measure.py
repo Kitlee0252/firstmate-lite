@@ -58,6 +58,8 @@ def rows():
         ROOT / "bin/fml-guard.py",
         ROOT / "bin/fml_rules.py",
         ROOT / "bin/fml_memory.py",
+        ROOT / "bin/fml_state.py",
+        ROOT / "bin/fml_dispatch.py",
         ROOT / "install.sh",
         ROOT / "skills/update-lite/scripts/upstream.py",
     )
@@ -141,7 +143,7 @@ def render():
         "| Component | Bytes |",
         "| --- | ---: |",
         f"| Old prototype `pm.py` + `ledger.py` + `upstream.py` (leases, sqlite, 5 hooks, modes) | {OLD['control_plane'][0]:,} |",
-        f"| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `install.sh` + `upstream.py` (lock, rules, tiering, installer, upstream diff) | {ctrl[0]:,} |",
+        f"| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `bin/fml_state.py` + `bin/fml_dispatch.py` + `install.sh` + `upstream.py` (lock, rules, tiering, state/WAL dispatch, installer, upstream diff) | {ctrl[0]:,} |",
         "",
         "## Startup own-payload budget (<= 10,000 UTF-8 bytes, offline)",
         "",
