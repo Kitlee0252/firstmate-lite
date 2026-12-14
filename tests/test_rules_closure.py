@@ -93,11 +93,12 @@ class RuleClosureT6(GuardBase):
             "_meta": {"runtimeId": "rt_1"},
         }), encoding="utf-8")
 
-    def show_worker(self, dispatch_id, state, task_id="task_1"):
+    def show_worker(self, dispatch_id, state, task_id="task_1", handle="term_1"):
         self.worker_show_file.write_text(json.dumps({
             "id": "req_2", "ok": True,
             "result": {"dispatch": {"id": dispatch_id, "runId": "run_1", "taskId": task_id, "task_id": task_id,
-                                    "status": state}, "worker": {"state": state}, "projection": {}},
+                                    "assigneeHandle": handle, "status": state},
+                       "worker": {"state": state}, "projection": {}},
         }), encoding="utf-8")
 
     def show_terminal(self, handle, worktree):
@@ -554,6 +555,25 @@ class RuleClosureT6(GuardBase):
         self.denied(self.bash(start_pl), "project-less scout dispatch refused")
         self.show_terminal("term_1", unrelated)
         self.allowed(self.bash(start_pl))
+
+    def test_promotion_and_followup_must_stay_in_the_dispatch_project(self):
+        brief = self.home / "state" / "briefs" / "ship-a.md"
+        self.build_brief(brief, project="app-a", kind="ship", base="main",
+                         agent="codex", model="model-ship", effort="high")
+        promote = f"orca orchestration send --to dispatch:ctx_1 --subject promote --body-file {brief}"
+        followup = f"orca orchestration send --to dispatch:ctx_1 --body-file {brief}"
+        self.show_worker("ctx_1", "succeeded")
+        self.show_terminal("term_1", self.proj_b)
+        self.denied(self.bash(promote), "not a worktree of the rule block's project")
+        self.denied(self.bash(followup), "not a worktree of the rule block's project")
+        self.show_terminal("term_1", self.proj_a)
+        self.allowed(self.bash(promote))
+        self.allowed(self.bash(followup))
+        self.show_worker("ctx_1", "succeeded", handle=None)
+        self.denied(self.bash(promote), "exactly one resolvable local terminal")
+        self.denied(self.bash(followup), "exactly one resolvable local terminal")
+        self.denied(self.bash(f"orca orchestration send --to term_1 --subject promote --body-file {brief}"),
+                    "cannot verify target dispatch")
 
     def test_project_less_scout_cannot_reach_a_registered_repo_by_selector_or_orca_worktree(self):
         git = ["git", "-C", str(self.proj_a), "-c", "user.name=t", "-c", "user.email=t@example.com"]

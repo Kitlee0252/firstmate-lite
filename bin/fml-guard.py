@@ -926,7 +926,7 @@ def orca_repos():
 def dispatch_target_gate(header, terminals):
     """A rule-checked worker terminal must be in its project's local worktree; a project-less scout outside every project."""
     if header["host"] != "local" or len(terminals) != 1:
-        deny("rule-checked target needs one local terminal; use worker-start --on for other hosts")
+        deny("rule-checked target needs exactly one resolvable local terminal; use worker-start --on for other hosts")
     reply = orca_json("terminal", "show", "--terminal", terminals[0])["data"]
     path = ((reply or {}).get("terminal") or {}).get("worktreePath")
     if header["project-id"] == fml_rules.NO_PROJECT:
@@ -946,6 +946,19 @@ def dispatch_target_gate(header, terminals):
         same = False
     if not same:
         deny("worker target is not a worktree of the rule block's project; fail closed")
+
+
+def worker_record(dispatch_id):
+    """Orca 1.4.305 `worker-show --full` (`result.dispatch` with `assigneeHandle`, `result.worker`). Fail closed."""
+    data = orca_json("orchestration", "worker-show", "--dispatch", dispatch_id, "--full")["data"] if dispatch_id else None
+    if data is None:
+        deny("cannot verify target dispatch state before send; fail closed")
+    return data
+
+
+def dispatch_terminals(data):
+    handle = (data.get("dispatch") or {}).get("assigneeHandle")
+    return [handle] if isinstance(handle, str) and handle else []
 
 
 def is_land_message(text):
@@ -1000,26 +1013,27 @@ def enforce_rule_admission(orch, t, eff):
             dispatch_target_gate(header, _flag_values(t, "--to"))
         return
     if orch == "send":
+        tos = _flag_values(t, "--to")
+        target_dispatch = next((v.split(":", 1)[1] for v in tos if v.startswith("dispatch:") and v.split(":", 1)[1]), None)
         promote = "--subject=promote" in t or ("--subject", "promote") in zip(t, t[1:])
         if promote:
             if not re.search(r"^[ \t]*ship\b", text, re.M | re.I):
                 deny("promotion needs a ship brief")
-            check_spec(text, check_cli=False)
+            header = check_spec(text, check_cli=False)
+            if header:
+                dispatch_target_gate(header, dispatch_terminals(worker_record(target_dispatch)))
             return
-        tos = _flag_values(t, "--to")
-        target_dispatch = next((v.split(":", 1)[1] for v in tos if v.startswith("dispatch:") and v.split(":", 1)[1]), None)
         scope_change = bool(re.search(r"(?im)^[ \t]*(surface|delivery|base)[ \t]*:", text))
         if target_dispatch and (tiered_or_block or scope_change):
-            show = orca_json("orchestration", "worker-show", "--dispatch", target_dispatch, "--full")
-            data = show["data"]
-            if data is None:
-                deny("cannot verify target dispatch state before send; fail closed")
+            data = worker_record(target_dispatch)
             settled = {"succeeded", "failed", "cancelled", "canceled", "abandoned"}
             state = data.get("worker", data).get("state") or data.get("state")
             finished = (state in settled or data.get("terminalState") == "released"
                         or data.get("liveness") == "exited")
             if finished or scope_change or ("<!-- FML-RULES-BEGIN" in text):
-                check_spec(text, check_cli=False)
+                header = check_spec(text, check_cli=False)
+                if header:
+                    dispatch_target_gate(header, dispatch_terminals(data))
 
 
 def brief_command(args):
