@@ -452,5 +452,51 @@ class MemoryTieringAndMigrationT7(GuardBase):
         self.assertEqual(report["completion_rate"], 1.0)
         self.assertNotIn("Captain here", report_text)
 
+    def test_migration_preserves_legacy_rules_declaration_and_rejects_rules_none_conflict(self):
+        p_missing = self.t / "repo-missing-rules"
+        p_dir = self.t / "repo-dir-only"
+        p_conflict = self.t / "repo-none-conflict"
+        for p in (p_missing, p_dir, p_conflict):
+            p.mkdir()
+        (self.home / "data" / "projects" / "dir-only").mkdir(parents=True)
+        (self.home / "data" / "captain.md").write_text(
+            "# Captain preferences\n\n## Projects\n"
+            f"{p_missing} | local-only | off | missing | svc | rules=file\n"
+            f"{p_dir} | local-only | off | dir | dir-only\n",
+            encoding="utf-8",
+        )
+        # Before migration, both fail closed
+        for slug in ("svc", "dir-only"):
+            pre = run([FML, "brief", "build", "--project", slug, "--kind", "scout"], env=self.env)
+            self.assertNotEqual(pre.returncode, 0)
+            self.assertIn("missing project rules file", pre.stderr)
+
+        # After migration, both keep rules=file and still fail closed
+        run([FML, "migrate", "--apply"], env=self.env, check=True)
+        proj_md = (self.home / "data" / "projects.md").read_text(encoding="utf-8")
+        self.assertIn("| svc | rules=file", proj_md)
+        self.assertIn("| dir-only | rules=file", proj_md)
+        for slug in ("svc", "dir-only"):
+            post = run([FML, "brief", "build", "--project", slug, "--kind", "scout"], env=self.env)
+            self.assertNotEqual(post.returncode, 0)
+            self.assertIn("missing project rules file", post.stderr)
+
+        # Roll back, then verify explicit rules=none next to existing rules.md is a conflict
+        run([FML, "migrate", "--rollback"], env=self.env, check=True)
+        conf_rules = self.home / "data" / "projects" / "conf" / "rules.md"
+        conf_rules.parent.mkdir(parents=True)
+        conf_rules.write_text("Mandatory conflict rule.\n", encoding="utf-8")
+        (self.home / "data" / "captain.md").write_text(
+            "# Captain preferences\n\n## Projects\n"
+            f"{p_conflict} | local-only | off | c | conf | rules=none\n",
+            encoding="utf-8",
+        )
+        dry = run([FML, "migrate", "--dry-run"], env=self.env)
+        self.assertEqual(dry.returncode, 3, dry.stdout + dry.stderr)
+        self.assertIn("declares rules=none", dry.stdout)
+        ap = run([FML, "migrate", "--apply"], env=self.env)
+        self.assertEqual(ap.returncode, 3, ap.stdout + ap.stderr)
+        self.assertFalse((self.home / "data" / "projects.md").exists())
+
 if __name__ == "__main__":
     unittest.main()

@@ -323,7 +323,12 @@ def _parse_captain_for_migration(cap_text, fml_rules):
         yolo = cells[2] if len(cells) > 2 and cells[2] else "off"
         note = cells[3] if len(cells) > 3 else ""
         slug_raw = cells[4] if len(cells) > 4 else ""
-        if slug_raw and slug_raw != "-" and not slug_raw.startswith("rules="):
+        rules_decl = cells[5] if len(cells) > 5 else ""
+        if slug_raw.startswith("rules=") and not rules_decl:
+            rules_decl, slug_raw = slug_raw, ""
+        if rules_decl not in ("", "rules=file", "rules=none"):
+            raise ValueError(f"invalid project rules declaration in captain.md: {rules_decl}")
+        if slug_raw and slug_raw != "-":
             if not fml_rules.SLUG_RE.fullmatch(slug_raw):
                 raise ValueError(f"invalid slug in captain.md: {slug_raw}")
             slug = slug_raw
@@ -339,6 +344,7 @@ def _parse_captain_for_migration(cap_text, fml_rules):
             "yolo": yolo,
             "note": note,
             "slug": slug,
+            "rules_decl": rules_decl,
         })
 
     # Map `## Project rules: <path-or-slug>` strictly to unique registered projects
@@ -398,15 +404,24 @@ def plan_migration(data_dir, state_dir, fml_rules):
         "",
         "## Projects",
     ]
+    conflicts = []
     slug_map = {}
     for p in parsed["projects"]:
         slug = p["slug"]
         slug_map[p["canonical"]] = slug
-        existing_rule = data_dir / "projects" / slug / "rules.md"
-        if slug in parsed["project_rules"]:
+        legacy_decl = p.get("rules_decl", "")
+        proj_dir = data_dir / "projects" / slug
+        existing_rule = proj_dir / "rules.md"
+        has_inline = slug in parsed["project_rules"]
+        has_disk = os.path.lexists(str(existing_rule))
+        has_dir = os.path.lexists(str(proj_dir))
+        if legacy_decl == "rules=none" and (has_inline or has_disk):
+            conflicts.append(f"conflict: {slug} declares rules=none in captain.md but project rules exist")
+            rules_decl = "rules=none"
+        elif has_inline:
             rules_decl = "rules=file"
             planned_files[f"projects/{slug}/rules.md"] = parsed["project_rules"][slug].encode("utf-8")
-        elif existing_rule.is_file():
+        elif has_disk or legacy_decl == "rules=file" or has_dir:
             rules_decl = "rules=file"
         else:
             rules_decl = "rules=none"
@@ -434,7 +449,6 @@ def plan_migration(data_dir, state_dir, fml_rules):
     if manifest_path.is_file():
         existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    conflicts = []
     for rel, content in planned_files.items():
         dest = data_dir / rel
         if dest.exists():
