@@ -516,6 +516,45 @@ class RuleClosureT6(GuardBase):
         self.show_terminal("term_1", self.proj_a)
         self.allowed(self.bash(dispatch))
 
+    def test_project_brief_rejects_unresolvable_worktree_selectors(self):
+        out = self.home / "state" / "briefs" / "sel.md"
+        for selector in ("branch:feat", "name:app-b-child", "identity:x", "active", "any"):
+            self.build_brief(out, project="app-a", kind="ship", base="main", worktree=selector,
+                             agent="codex", model="model-ship", effort="high", ok=False)
+        self.build_brief(out, project="app-a", kind="ship", base="main",
+                         agent="codex", model="model-ship", effort="high")
+        forged = out.read_text(encoding="utf-8").replace("worktree: new-child", "worktree: branch:feat")
+        out.write_text(forged, encoding="utf-8")
+        self.denied(self.bash(
+            f"orca orchestration worker-start --environment local --spec-file {out} "
+            "--worktree branch:feat --agent codex --model model-ship --effort high"
+        ))
+
+    def test_worker_start_terminal_must_be_in_the_rule_block_project(self):
+        brief = self.home / "state" / "briefs" / "scout-t.md"
+        self.build_brief(brief, project="app-a", kind="scout", worktree="current",
+                         base=None, agent="claude", model="model-scout", effort="medium")
+        start = (f"orca orchestration worker-start --environment local --spec-file {brief} "
+                 "--terminal term_1 --agent claude --model model-scout --effort medium")
+        self.show_terminal("term_1", self.proj_b)
+        self.denied(self.bash(start), "not a worktree of the rule block's project")
+        self.terminal_file.write_text(json.dumps({"ok": True, "result": {"terminal": {"handle": "term_1"}}}),
+                                      encoding="utf-8")
+        self.denied(self.bash(start))
+        self.show_terminal("term_1", self.proj_a)
+        self.allowed(self.bash(start))
+
+        unrelated = self.t / "unregistered-t"
+        unrelated.mkdir()
+        run(["git", "-C", str(unrelated), "init", "-q"], env=self.env, check=True)
+        pl = self.home / "state" / "briefs" / "pl-t.md"
+        self.build_brief(pl, project=None, kind="scout", worktree="current",
+                         base=None, agent="claude", model="model-scout", effort="medium")
+        start_pl = start.replace(str(brief), str(pl))
+        self.denied(self.bash(start_pl), "project-less scout dispatch refused")
+        self.show_terminal("term_1", unrelated)
+        self.allowed(self.bash(start_pl))
+
     def test_project_less_scout_cannot_reach_a_registered_repo_by_selector_or_orca_worktree(self):
         git = ["git", "-C", str(self.proj_a), "-c", "user.name=t", "-c", "user.email=t@example.com"]
         run(git + ["commit", "-q", "--allow-empty", "-m", "init"], env=self.env, check=True)

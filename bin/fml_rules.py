@@ -386,9 +386,12 @@ def _check_project_less(entries, repo, worktree):
 
 def _bind_project_targets(entries, entry, repo, worktree, orca_repos):
     _bind_to_project(entry, repo, orca_repos)
-    if worktree.startswith("path:"):
-        _reject_registered_target(entries, entry, worktree)
-        _bind_to_project(entry, worktree, orca_repos)
+    if worktree in UNSCOPED_WORKTREES:
+        return
+    if not worktree.startswith("path:"):
+        raise ValueError("a project brief takes only current, new-child, new-top-level or path: --worktree")
+    _reject_registered_target(entries, entry, worktree)
+    _bind_to_project(entry, worktree, orca_repos)
 
 
 def build_brief(
@@ -671,15 +674,8 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
         wts = _flag_values(tokens, "--worktree")
         if len(wts) > 1:
             raise ValueError("duplicate --worktree flags")
-        if wts:
-            wval = wts[0]
-            if entry is None:
-                _check_project_less(entries, None, wval)
-            elif wval.startswith("path:"):
-                _reject_registered_target(entries, entry, wval)
-                _bind_to_project(entry, wval, orca_repos)
-            if header["worktree"] != "any" and wval != header["worktree"]:
-                raise ValueError(f"--worktree {wval} does not match rule block worktree {header['worktree']}")
+        if wts and wts[0] != header["worktree"]:
+            raise ValueError(f"--worktree {wts[0]} does not match rule block worktree {header['worktree']}")
 
         # Base branch binding
         bases = _flag_values(tokens, "--base-branch")

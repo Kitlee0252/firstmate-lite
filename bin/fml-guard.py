@@ -923,16 +923,15 @@ def orca_repos():
     return (orca_json("repo", "list")["data"] or {}).get("repos")
 
 
-def dispatch_target_gate(header, t):
-    """A dispatched Task must land in its project's local worktree; a project-less scout outside every project."""
-    tos = _flag_values(t, "--to")
-    if header["host"] != "local" or len(tos) != 1:
-        deny("rule-checked dispatch needs one local --to terminal; use worker-start --on for other hosts")
-    reply = orca_json("terminal", "show", "--terminal", tos[0])["data"]
+def dispatch_target_gate(header, terminals):
+    """A rule-checked worker terminal must be in its project's local worktree; a project-less scout outside every project."""
+    if header["host"] != "local" or len(terminals) != 1:
+        deny("rule-checked target needs one local terminal; use worker-start --on for other hosts")
+    reply = orca_json("terminal", "show", "--terminal", terminals[0])["data"]
     path = ((reply or {}).get("terminal") or {}).get("worktreePath")
     if header["project-id"] == fml_rules.NO_PROJECT:
         if not (isinstance(path, str) and path.startswith("/")):
-            deny("cannot resolve the dispatch target worktree; fail closed")
+            deny("cannot resolve the worker target worktree; fail closed")
         try:
             entries, _ = fml_rules.load_projects(DATA, strict=False)
             fml_rules._reject_registered_target(entries, None, "path:" + path)
@@ -946,7 +945,7 @@ def dispatch_target_gate(header, t):
     except (OSError, subprocess.SubprocessError):
         same = False
     if not same:
-        deny("dispatch target is not a worktree of the rule block's project; fail closed")
+        deny("worker target is not a worktree of the rule block's project; fail closed")
 
 
 def is_land_message(text):
@@ -983,9 +982,12 @@ def enforce_rule_admission(orch, t, eff):
             if len(tasks) != 1 or len(retries) > 1:
                 deny("worker-start --task/--retry-of needs exactly one --task naming the stored Task")
             stored = fetch_stored_spec(tasks[0], run_id=runs[0] if len(runs) == 1 else None)
-            check_spec(stored, check_cli=True)
+            header = check_spec(stored, check_cli=True)
         else:
-            check_spec(text, check_cli=True)
+            header = check_spec(text, check_cli=True)
+        terminals = _flag_values(t, "--terminal")
+        if header and terminals:
+            dispatch_target_gate(header, terminals)
         return
     if orch == "dispatch":
         tasks = _flag_values(t, "--task")
@@ -995,7 +997,7 @@ def enforce_rule_admission(orch, t, eff):
         stored = fetch_stored_spec(tasks[0], run_id=runs[0] if len(runs) == 1 else None)
         header = check_spec(stored, check_cli=False)
         if header:
-            dispatch_target_gate(header, t)
+            dispatch_target_gate(header, _flag_values(t, "--to"))
         return
     if orch == "send":
         promote = "--subject=promote" in t or ("--subject", "promote") in zip(t, t[1:])

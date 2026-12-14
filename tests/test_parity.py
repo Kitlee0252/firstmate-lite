@@ -148,13 +148,14 @@ class Parity(GuardBase):
     def test_context_limits_open_work_and_retains_decisions(self):
         (self.home / "data/backlog.md").write_text("## Open work\n" + "- [x] much work\n" * 2500 +
                                                    "## Held for captain\n- [d] critical\n")
+        before = (self.home / "data/backlog.md").read_bytes()
         text = self.fml("context")
         self.assertLess(len(text.encode()), 3600)
         self.assertIn("held_due: d", text)
         self.assertIn("open=2500", text)
         self.assertIn("+2494 more", text)
         self.assertIn("recovery_required=yes", text)
-        self.assertIn("critical", (self.home / "data/backlog.md").read_text())
+        self.assertEqual((self.home / "data/backlog.md").read_bytes(), before)
 
     def test_route_and_brief_requirements(self):
         with (self.home / "data/captain.md").open("a") as f:
