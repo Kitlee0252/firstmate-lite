@@ -389,6 +389,14 @@ def _finalize_link(wal, parsed, ctx, extra=None):
 
 def _execute_wal_submission(wal, orca_cmd, ctx):
     """Transition WAL to submitting, invoke Orca worker-start, and persist structured receipt."""
+    try:
+        ctx["fml_state"].check_goal_linkable(ctx["data_dir"], wal["goal_id"])
+    except (OSError, ValueError) as exc:
+        wal["phase"] = "definitively_failed"
+        wal["last_error"] = f"goal cannot be linked; not submitted: {exc}"
+        _save_wal(ctx["state_dir"], wal, ctx["fml_state"])
+        return False, wal
+
     wal["phase"] = "submitting"
     wal["orca_command"] = list(orca_cmd)
     _save_wal(ctx["state_dir"], wal, ctx["fml_state"])
@@ -968,6 +976,21 @@ def _strip_spec_flags(cmd):
     return out
 
 
+def _reverify_wal_spec(wal, cmd, ctx):
+    """Re-run rule closure on the intent's staged brief or stored Task spec; False if neither is available."""
+    staged = wal.get("staged_brief_path")
+    if staged:
+        if not Path(staged).is_file():
+            return False
+        _verify_spec(Path(staged).read_text(encoding="utf-8"), cmd, ctx)
+        return True
+    if not wal.get("task_id"):
+        return False
+    spec = ctx["fetch_stored_spec"](wal["task_id"], run_id=(wal.get("expected") or {}).get("run"))
+    _verify_spec(spec, cmd, ctx)
+    return True
+
+
 def _execute_recovery_plan(plan, ctx):
     action = plan["action"]
     wal = plan["wal"]
@@ -992,11 +1015,9 @@ def _execute_recovery_plan(plan, ctx):
 
     if action == "can_submit_once":
         cmd = list(wal.get("orca_command") or [])
-        staged = wal.get("staged_brief_path")
-        if not cmd or not staged or not Path(staged).is_file():
+        if not cmd or not _reverify_wal_spec(wal, cmd, ctx):
             return 1, {"intent_id": wal["intent_id"], "action": "unknown_hold", "phase": wal["phase"],
-                       "reason": "missing orca_command or staged brief for prepared intent"}
-        _verify_spec(Path(staged).read_text(encoding="utf-8"), cmd, ctx)
+                       "reason": "missing orca_command or brief/stored task spec for prepared intent"}
         ok, updated = _execute_wal_submission(wal, cmd, ctx)
         return (0 if ok else 1), {
             "intent_id": updated["intent_id"], "action": action, "phase": updated["phase"],
@@ -1025,12 +1046,9 @@ def _execute_recovery_plan(plan, ctx):
 
     if action == "replay_request":
         cmd = list(wal.get("orca_command") or [])
-        staged = wal.get("staged_brief_path")
-        if not cmd or not wal.get("orca_request_id"):
+        if not cmd or not wal.get("orca_request_id") or not _reverify_wal_spec(wal, cmd, ctx):
             return 1, {"intent_id": wal["intent_id"], "action": "unknown_hold", "phase": wal["phase"],
-                       "reason": "missing orca_command or orca_request_id for replay_request"}
-        if staged and Path(staged).is_file():
-            _verify_spec(Path(staged).read_text(encoding="utf-8"), cmd, ctx)
+                       "reason": "missing orca_command, orca_request_id or brief/stored task spec for replay_request"}
         replay_cmd = [t for t in cmd]
         if "--retry-request" not in replay_cmd:
             replay_cmd += ["--retry-request", wal["orca_request_id"]]

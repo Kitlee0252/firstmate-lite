@@ -1139,6 +1139,50 @@ class StateAndDispatchT8(GuardBase):
         rows_status = json.loads(run([FML, "status", "--json"], env=self.env, cwd=self.home, check=True).stdout)
         self.assertNotIn("unreadable", json.dumps(rows_status.get("errors", [])))
 
+    def test_dispatch_onto_retired_goal_refuses_before_orca_and_leaves_goal_unblocked(self):
+        book = self.home / "data" / "backlog.md"
+        book.write_text("# Backlog\n\n## Held for captain\n\n## Open work\n\n## Done\n- [g1] shipped.\n",
+                        encoding="utf-8")
+        brief = self.build_brief("retired.md", project="alpha", kind="ship", base="main")
+        p = run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--goal", "g1", "--json"],
+                env=self.env, cwd=self.home)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual([c for c in self.orca_calls() if c[:2] == ["orchestration", "worker-start"]], [])
+        self.assertEqual(self.read_orca_state()["tasks"], [])
+        self.assertEqual([w["phase"] for w in self.intents()], ["definitively_failed"])
+        p2 = run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--goal", "g1"],
+                 env=self.env, cwd=self.home)
+        self.assertNotEqual(p2.returncode, 0)
+        self.assertNotIn("unresolved intent", p2.stderr + p2.stdout)
+        self.assertIn("retired section", p2.stdout)
+
+    def test_replay_of_not_sent_task_intent_rechecks_stored_spec_against_current_rules(self):
+        brief = self.build_brief("ns-task.md", project="alpha", kind="ship", base="main")
+        st = self.read_orca_state()
+        st["tasks"].append({"id": "task_ns", "run_id": "run_main", "status": "ready",
+                            "spec": brief.read_text(encoding="utf-8")})
+        st["faults"]["next_start_fault"] = "not_sent_error"
+        self.write_orca_state(st)
+        p = run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--task", "task_ns",
+                 "--run", "run_main", "--goal", "goal-ns-task", "--json"], env=self.env, cwd=self.home)
+        self.assertNotEqual(p.returncode, 0)
+        wal = self.intents()[0]
+        self.assertEqual(wal["recovery_note"], "not_sent")
+        self.assertIsNone(wal["staged_brief_path"])
+        starts = len([c for c in self.orca_calls() if c[:2] == ["orchestration", "worker-start"]])
+
+        rules = self.home / "data" / "projects" / "alpha" / "rules.md"
+        original = rules.read_text(encoding="utf-8")
+        rules.write_text("Alpha mandatory rule: changed after dispatch.\n", encoding="utf-8")
+        p_stale = run([FML, "recover", wal["intent_id"], "--execute", "--json"], env=self.env, cwd=self.home)
+        self.assertNotEqual(p_stale.returncode, 0)
+        self.assertEqual(len([c for c in self.orca_calls() if c[:2] == ["orchestration", "worker-start"]]), starts)
+
+        rules.write_text(original, encoding="utf-8")
+        res = json.loads(run([FML, "recover", wal["intent_id"], "--execute", "--json"], env=self.env,
+                             cwd=self.home, check=True).stdout)
+        self.assertEqual((res["action"], res["phase"], res["task_id"]), ("replay_request", "linked", "task_ns"))
+
     def test_dispatch_applies_landing_gate_like_direct_worker_start(self):
         sha = "b" * 40
         brief = self.build_brief("land.md", project="alpha", kind="ship", base="main",

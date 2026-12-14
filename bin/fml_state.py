@@ -195,6 +195,32 @@ def has_linked_dispatch(book_path, dispatch_id=None, task_id=None):
     return False
 
 
+def _find_goal_row(lines, goal_id):
+    """Locate the single linkable Open/Held row for goal_id; raise ValueError if retired or duplicated."""
+    sect = ""
+    found_idx = None
+    found_old = None
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            sect = line
+            continue
+        m = re.match(rf"- \[({KEY_RE})\] (.*)", line)
+        if m and m.group(1) == goal_id:
+            if sect not in (OPEN, HELD):
+                raise ValueError(f"goal_id {goal_id} already exists in retired section {sect}")
+            if found_idx is not None:
+                raise ValueError(f"duplicate goal_id {goal_id} in data/backlog.md")
+            found_idx, found_old = i, m.group(2)
+    return found_idx, found_old
+
+
+def check_goal_linkable(data_dir, goal_id):
+    """Read-only: raise ValueError if update_goal_link would refuse goal_id."""
+    book = Path(data_dir) / "backlog.md"
+    if book.exists():
+        _find_goal_row(book.read_text(encoding="utf-8").splitlines(), goal_id)
+
+
 def update_goal_link(
     data_dir,
     goal_id,
@@ -221,21 +247,7 @@ def update_goal_link(
         lines = book.read_text(encoding="utf-8").splitlines() if book.exists() else [
             "# Backlog", "", HELD, "", OPEN, "", DONE
         ]
-        sect = ""
-        found_idx = None
-        found_sect = None
-        found_old = None
-        for i, line in enumerate(lines):
-            if line.startswith("## "):
-                sect = line
-                continue
-            m = re.match(rf"- \[({KEY_RE})\] (.*)", line)
-            if m and m.group(1) == goal_id:
-                if sect not in (OPEN, HELD):
-                    raise ValueError(f"goal_id {goal_id} already exists in retired section {sect}")
-                if found_idx is not None:
-                    raise ValueError(f"duplicate goal_id {goal_id} in data/backlog.md")
-                found_idx, found_sect, found_old = i, sect, m.group(2)
+        found_idx, found_old = _find_goal_row(lines, goal_id)
 
         kept = ""
         preserved_runs = set()
