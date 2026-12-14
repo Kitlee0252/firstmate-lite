@@ -504,6 +504,18 @@ class RuleClosureT6(GuardBase):
         out.write_text(good, encoding="utf-8")
         self.denied(self.bash(f"orca orchestration task-create --environment local --spec-file {out}"))
 
+    def test_project_scoped_scout_dispatch_must_land_in_its_own_project(self):
+        brief = self.home / "state" / "briefs" / "scout-a.md"
+        self.build_brief(brief, project="app-a", kind="scout", worktree="current",
+                         base=None, agent="claude", model="model-scout", effort="medium")
+        self.allowed(self.bash(f"orca orchestration task-create --environment local --spec-file {brief}"))
+        self.store_task("task_1", brief.read_text(encoding="utf-8"))
+        dispatch = "orca orchestration dispatch --task task_1 --to term_1 --inject"
+        self.show_terminal("term_1", self.proj_b)
+        self.denied(self.bash(dispatch), "not a worktree of the rule block's project")
+        self.show_terminal("term_1", self.proj_a)
+        self.allowed(self.bash(dispatch))
+
     def test_project_less_scout_cannot_reach_a_registered_repo_by_selector_or_orca_worktree(self):
         git = ["git", "-C", str(self.proj_a), "-c", "user.name=t", "-c", "user.email=t@example.com"]
         run(git + ["commit", "-q", "--allow-empty", "-m", "init"], env=self.env, check=True)

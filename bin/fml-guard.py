@@ -946,7 +946,7 @@ def dispatch_target_gate(header, t):
     except (OSError, subprocess.SubprocessError):
         same = False
     if not same:
-        deny("ship dispatch target is not a worktree of the rule block's project; fail closed")
+        deny("dispatch target is not a worktree of the rule block's project; fail closed")
 
 
 def is_land_message(text):
@@ -994,7 +994,7 @@ def enforce_rule_admission(orch, t, eff):
             deny("orchestration dispatch requires one --task to verify stored rules")
         stored = fetch_stored_spec(tasks[0], run_id=runs[0] if len(runs) == 1 else None)
         header = check_spec(stored, check_cli=False)
-        if header and (header["kind"] == "ship" or header["project-id"] == fml_rules.NO_PROJECT):
+        if header:
             dispatch_target_gate(header, t)
         return
     if orch == "send":

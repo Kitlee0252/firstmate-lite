@@ -496,7 +496,28 @@ class MemoryTieringAndMigrationT7(GuardBase):
         self.assertIn("declares rules=none", dry.stdout)
         ap = run([FML, "migrate", "--apply"], env=self.env)
         self.assertEqual(ap.returncode, 3, ap.stdout + ap.stderr)
+        self.assertIn("conflict: conf declares rules=none", ap.stderr)
+        self.assertNotIn("conflict: conflict:", ap.stderr)
         self.assertFalse((self.home / "data" / "projects.md").exists())
+
+    def test_migration_keeps_rules_none_when_project_dir_holds_only_memory(self):
+        repo = self.t / "repo-none-memory"
+        repo.mkdir()
+        proj_dir = self.home / "data" / "projects" / "svc"
+        proj_dir.mkdir(parents=True)
+        (proj_dir / "memory.md").write_text("Stowed project knowledge.\n", encoding="utf-8")
+        (self.home / "data" / "captain.md").write_text(
+            "# Captain preferences\n\n## Projects\n"
+            f"{repo} | local-only | off | svc | svc | rules=none\n",
+            encoding="utf-8",
+        )
+        pre = run([FML, "brief", "build", "--project", "svc", "--kind", "scout"], env=self.env)
+        self.assertEqual(pre.returncode, 0, pre.stderr)
+        run([FML, "migrate", "--apply"], env=self.env, check=True)
+        self.assertIn("| svc | rules=none", (self.home / "data" / "projects.md").read_text(encoding="utf-8"))
+        post = run([FML, "brief", "build", "--project", "svc", "--kind", "scout"], env=self.env)
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertIn("project-rules-mode: empty-v1", post.stdout)
 
 if __name__ == "__main__":
     unittest.main()

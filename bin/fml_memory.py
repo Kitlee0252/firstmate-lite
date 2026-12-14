@@ -416,12 +416,12 @@ def plan_migration(data_dir, state_dir, fml_rules):
         has_disk = os.path.lexists(str(existing_rule))
         has_dir = os.path.lexists(str(proj_dir))
         if legacy_decl == "rules=none" and (has_inline or has_disk):
-            conflicts.append(f"conflict: {slug} declares rules=none in captain.md but project rules exist")
+            conflicts.append(f"{slug} declares rules=none in captain.md but project rules exist")
             rules_decl = "rules=none"
         elif has_inline:
             rules_decl = "rules=file"
             planned_files[f"projects/{slug}/rules.md"] = parsed["project_rules"][slug].encode("utf-8")
-        elif has_disk or legacy_decl == "rules=file" or has_dir:
+        elif has_disk or legacy_decl == "rules=file" or (has_dir and not legacy_decl):
             rules_decl = "rules=file"
         else:
             rules_decl = "rules=none"
