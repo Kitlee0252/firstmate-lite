@@ -346,6 +346,32 @@ def _reject_registered_target(entries, entry, selector):
             raise ValueError(f"{selector} belongs to another registered project")
 
 
+def _selector_path(selector, orca_repos):
+    kind, _, value = selector.partition(":")
+    if kind == "path" and value:
+        return os.path.realpath(os.path.expanduser(value))
+    if kind in ("id", "name") and value and orca_repos is not None:
+        repos = orca_repos() or []
+        hits = [r.get("path") for r in repos if isinstance(r, dict) and (
+            r.get("id") == value if kind == "id"
+            else isinstance(r.get("displayName"), str) and r["displayName"].casefold() == value.casefold())]
+        if len(hits) == 1 and isinstance(hits[0], str) and hits[0].startswith("/"):
+            return os.path.realpath(hits[0])
+    return None
+
+
+def _bind_to_project(entry, selector, orca_repos):
+    """A project's repo or worktree target must resolve to that project's repository; fail closed otherwise."""
+    target = _selector_path(selector, orca_repos)
+    if target is None:
+        raise ValueError(f"cannot resolve {selector} to a local repository; fail closed")
+    if _under(target, entry.canonical_path):
+        return
+    common = _git_common_dir(target)
+    if not common or common != _git_common_dir(entry.canonical_path):
+        raise ValueError(f"{selector} is not a repository of project {entry.slug}")
+
+
 def _check_project_less(entries, repo, worktree):
     """A project-less scout may only name targets that resolve to no registered project."""
     if repo not in (None, NO_PROJECT):
@@ -356,6 +382,13 @@ def _check_project_less(entries, repo, worktree):
         if not worktree.startswith("path:"):
             raise ValueError("a project-less scout takes only current, new-child, new-top-level or path: --worktree")
         _reject_registered_target(entries, None, worktree)
+
+
+def _bind_project_targets(entries, entry, repo, worktree, orca_repos):
+    _bind_to_project(entry, repo, orca_repos)
+    if worktree.startswith("path:"):
+        _reject_registered_target(entries, entry, worktree)
+        _bind_to_project(entry, worktree, orca_repos)
 
 
 def build_brief(
@@ -375,6 +408,7 @@ def build_brief(
     surface=None,
     out_path=None,
     no_project=False,
+    orca_repos=None,
 ):
     if kind not in ("ship", "scout"):
         raise ValueError("kind must be ship or scout")
@@ -415,6 +449,8 @@ def build_brief(
         raise ValueError("invalid --repo")
     if entry is None:
         _check_project_less(entries, repo, worktree)
+    else:
+        _bind_project_targets(entries, entry, repo, worktree, orca_repos)
 
     rule_block = render_rule_block(
         entry, kind, delivery, host, repo, worktree, base, profile, global_rules, project_rules
@@ -532,7 +568,7 @@ def _flag_values(tokens, flag):
     return vals
 
 
-def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check_cli=True):
+def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check_cli=True, orca_repos=None):
     """Verify full rule closure: exact raw bytes, hashes, project, delivery, base, repo, worktree, host, profile."""
     header, global_payload, project_payload = parse_rule_block(text)
     entries, _ = load_projects(data_dir)
@@ -546,6 +582,7 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
         entry = resolve_project(entries, header["project-id"])
         if entry.canonical_path != header["project-path"]:
             raise ValueError("project-path does not match registered canonical path")
+        _bind_project_targets(entries, entry, header["repo"], header["worktree"], orca_repos)
 
     # Reject if free text names a different registered project path.
     outside = text.replace(text[text.find(BLOCK_BEGIN): text.find(BLOCK_END) + len(BLOCK_END)], "")
@@ -625,11 +662,10 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
                 _check_project_less(entries, rval, None)
                 if header["repo"] != NO_PROJECT and rval != header["repo"]:
                     raise ValueError(f"--repo {rval} does not match rule block repo {header['repo']}")
-            elif rval.startswith("path:"):
-                if os.path.realpath(rval[5:]) != entry.canonical_path:
-                    raise ValueError(f"--repo {rval} does not match project {entry.canonical_path}")
             elif rval != header["repo"]:
-                raise ValueError(f"--repo {rval} does not match rule block repo {header['repo']}")
+                if not rval.startswith("path:"):
+                    raise ValueError(f"--repo {rval} does not match rule block repo {header['repo']}")
+                _bind_to_project(entry, rval, orca_repos)
 
         # Worktree binding
         wts = _flag_values(tokens, "--worktree")
@@ -641,6 +677,7 @@ def verify_brief(text, tokens, data_dir, delivery_policy_fn, ship_mode_fn, check
                 _check_project_less(entries, None, wval)
             elif wval.startswith("path:"):
                 _reject_registered_target(entries, entry, wval)
+                _bind_to_project(entry, wval, orca_repos)
             if header["worktree"] != "any" and wval != header["worktree"]:
                 raise ValueError(f"--worktree {wval} does not match rule block worktree {header['worktree']}")
 

@@ -34,7 +34,7 @@ New core is 6.7% of Firstmate's by bytes (15x smaller). It is 1,440 bytes larger
 | Component | Bytes |
 | --- | ---: |
 | Old prototype `pm.py` + `ledger.py` + `upstream.py` (leases, sqlite, 5 hooks, modes) | 39,895 |
-| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `install.sh` + `upstream.py` (lock, rules, tiering, installer, upstream diff) | 168,774 |
+| **firstmate-lite** `bin/fml` + `bin/fml-guard.py` + `bin/fml_rules.py` + `bin/fml_memory.py` + `install.sh` + `upstream.py` (lock, rules, tiering, installer, upstream diff) | 170,918 |
 
 ## Startup own-payload budget (<= 10,000 UTF-8 bytes, offline)
 

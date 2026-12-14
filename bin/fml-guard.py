@@ -918,6 +918,11 @@ def fetch_stored_spec(task_id, run_id=None):
     deny("cannot fetch stored task spec from Orca; fail closed")
 
 
+def orca_repos():
+    """Registered Orca repos from the read-only Orca 1.4.305 `repo list --json` (`result.repos[]`)."""
+    return (orca_json("repo", "list")["data"] or {}).get("repos")
+
+
 def dispatch_target_gate(header, t):
     """A dispatched Task must land in its project's local worktree; a project-less scout outside every project."""
     tos = _flag_values(t, "--to")
@@ -960,7 +965,8 @@ def enforce_rule_admission(orch, t, eff):
     def check_spec(spec_text, check_cli):
         if tiered_or_block or ("<!-- FML-RULES-BEGIN" in spec_text):
             try:
-                return fml_rules.verify_brief(spec_text, t, DATA, delivery_policy, ship_mode, check_cli=check_cli)
+                return fml_rules.verify_brief(spec_text, t, DATA, delivery_policy, ship_mode, check_cli=check_cli,
+                                              orca_repos=orca_repos)
             except (OSError, ValueError) as exc:
                 deny(f"rule closure refused: {exc}")
         brief_gate(spec_text, t)
@@ -1045,7 +1051,7 @@ def brief_command(args):
             DATA, a.project, a.kind, body_text, delivery_policy, ship_mode,
             base=a.base, worktree=a.worktree, repo=a.repo, host=a.host,
             agent=a.agent, model=a.model, effort=a.effort, surface=a.surface, out_path=a.out,
-            no_project=a.no_project,
+            no_project=a.no_project, orca_repos=orca_repos,
         )
         if not a.out:
             sys.stdout.write(rendered)
@@ -1068,7 +1074,8 @@ def brief_command(args):
                       ("--environment", a.host), ("--agent", a.agent), ("--model", a.model), ("--effort", a.effort)):
         if val:
             fake_tokens += [flag, val]
-    header = fml_rules.verify_brief(text, fake_tokens, DATA, delivery_policy, ship_mode, check_cli=len(fake_tokens) > 1)
+    header = fml_rules.verify_brief(text, fake_tokens, DATA, delivery_policy, ship_mode, check_cli=len(fake_tokens) > 1,
+                                    orca_repos=orca_repos)
     print(f"ok project={header['project-id']} kind={header['kind']} delivery={header['delivery']}")
 
 
@@ -1460,6 +1467,8 @@ def valid_result(args, data):
                         and identifier(w.get("state")) for w in data["workers"])
                 and (data.get("nextCursor") is None or isinstance(data["nextCursor"], str)
                      and bool(data["nextCursor"])))
+    if op == "repo":
+        return isinstance(data.get("repos"), list) and all(isinstance(r, dict) for r in data["repos"])
     if op == "task-list":
         return isinstance(data.get("tasks"), list) and all(
             isinstance(t, dict) and identifier(t.get("taskId") or t.get("id")) for t in data["tasks"])

@@ -67,6 +67,7 @@ class RuleClosureT6(GuardBase):
             '  "orchestration task-list") cat "$TASK_LIST_FILE" ;;\n'
             '  "orchestration worker-show") cat "$WORKER_SHOW_FILE" ;;\n'
             '  "terminal show") cat "$TERMINAL_FILE" ;;\n'
+            '  "repo list") cat "$REPO_LIST_FILE" ;;\n'
             '  *) echo \'{"ok":false,"error":{"message":"unexpected"}}\'; exit 1 ;;\n'
             "esac\n"
         )
@@ -77,6 +78,7 @@ class RuleClosureT6(GuardBase):
             TASK_LIST_FILE=str(self.task_list_file),
             WORKER_SHOW_FILE=str(self.worker_show_file),
             TERMINAL_FILE=str(self.terminal_file),
+            REPO_LIST_FILE=str(self.t / "repo_list.json"),
             ORCA_LOG=str(self.orca_log),
         )
         self.lock(os.getpid())
@@ -455,6 +457,52 @@ class RuleClosureT6(GuardBase):
         self.build_brief(self.home / "state" / "briefs" / "y.md", project=None, kind="scout", base=None,
                          worktree="current", repo=f"path:{self.proj_a}",
                          agent="claude", model="model-scout", effort="medium", ok=False)
+
+    def list_repos(self, *repos):
+        (self.t / "repo_list.json").write_text(json.dumps({
+            "id": "req_3", "ok": True,
+            "result": {"repos": [
+                {"id": rid, "path": str(path), "displayName": name, "badgeColor": "#888888", "addedAt": 1,
+                 "kind": "git", "upstream": None, "externalWorktreeVisibility": "hidden"}
+                for rid, path, name in repos], "repoIconIds": {}},
+            "_meta": {"runtimeId": "rt_1"},
+        }), encoding="utf-8")
+
+    def test_project_brief_binds_repo_and_worktree_targets_to_its_own_repository(self):
+        self.list_repos(("repo-a", self.proj_a, "App-A"), ("repo-b", self.proj_b, "App-B"))
+        git = ["git", "-C", str(self.proj_a), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        run(git + ["commit", "-q", "--allow-empty", "-m", "init"], env=self.env, check=True)
+        linked = self.t / "orca-worktrees" / "app-a-feature"
+        run(git + ["worktree", "add", "-q", "-b", "feature", str(linked)], env=self.env, check=True)
+        unrelated = self.t / "unregistered"
+        unrelated.mkdir()
+        run(["git", "-C", str(unrelated), "init", "-q"], env=self.env, check=True)
+        out = self.home / "state" / "briefs" / "bound.md"
+        profile = dict(agent="codex", model="model-ship", effort="high")
+
+        self.build_brief(out, repo="id:repo-b", ok=False, **profile)
+        self.build_brief(out, repo="name:app-b", ok=False, **profile)
+        self.build_brief(out, repo="id:repo-missing", ok=False, **profile)
+        self.build_brief(out, repo=f"path:{unrelated}", ok=False, **profile)
+        self.build_brief(out, worktree=f"path:{unrelated}", ok=False, **profile)
+        self.build_brief(out, worktree=f"path:{linked}", **profile)
+        self.build_brief(out, repo="name:app-a", **profile)
+        self.build_brief(out, repo="id:repo-a", **profile)
+
+        cmd = (f"orca orchestration worker-start --environment local --spec-file {out} "
+               "--worktree new-child --repo id:repo-a --base-branch main "
+               "--agent codex --model model-ship --effort high")
+        self.allowed(self.bash(cmd))
+        self.denied(self.bash(cmd.replace("--repo id:repo-a", "--repo id:repo-b")))
+        self.denied(self.bash(cmd.replace("--repo id:repo-a", f"--repo path:{self.proj_b}")))
+        self.allowed(self.bash(cmd.replace("--repo id:repo-a", f"--repo path:{self.proj_a}")))
+
+        good = out.read_text(encoding="utf-8")
+        out.write_text(good.replace("repo: id:repo-a", "repo: id:repo-b"), encoding="utf-8")
+        self.denied(self.bash(f"orca orchestration task-create --environment local --spec-file {out}"))
+        self.list_repos(("repo-a", self.proj_b, "App-A"))
+        out.write_text(good, encoding="utf-8")
+        self.denied(self.bash(f"orca orchestration task-create --environment local --spec-file {out}"))
 
     def test_project_less_scout_cannot_reach_a_registered_repo_by_selector_or_orca_worktree(self):
         git = ["git", "-C", str(self.proj_a), "-c", "user.name=t", "-c", "user.email=t@example.com"]
