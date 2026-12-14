@@ -340,6 +340,94 @@ def main():
 
     emit({"ok": False, "error": {"code": "unknown_subcommand", "message": sub}}, 1)
 
+    def test_dispatch_onto_existing_held_goal_keeps_free_text_commitments_and_prior_owner(self):
+        review = "review=https://github.com/demo/repo/pull/9@" + "a" * 40
+        held = ("- [hold-1] until=2027-01-01 choose deployment window; commit: notify ops before cutover. "
+                "owner: run_h / task_h / ctx_h. answer: \"use Sunday 02:00 UTC\" " + review
+                + ' cleanup={"worktree": "old-child"}')
+        book = self.home / "data" / "backlog.md"
+        book.write_text(f"# Backlog\n\n## Held for captain\n{held}\n\n## Open work\n\n## Done\n", encoding="utf-8")
+        brief = self.build_brief("held.md", project="alpha", kind="ship", base="main")
+        res = json.loads(run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--goal", "hold-1",
+                              "--json"], env=self.env, cwd=self.home, check=True).stdout)
+        rows = [l for l in book.read_text(encoding="utf-8").splitlines() if l.startswith("- [hold-1] ")]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        for kept in ("until=2027-01-01", "choose deployment window; commit: notify ops before cutover.",
+                     'answer: "use Sunday 02:00 UTC"', review, 'cleanup={"worktree": "old-child"}',
+                     "prev=run_h/task_h/ctx_h", "runs=run_h"):
+            self.assertIn(kept, row)
+        self.assertTrue(row.startswith("- [hold-1] until=2027-01-01 "))
+        self.assertIn(f"owner: {res['run_id']} / {res['task_id']} / {res['dispatch_id']}.", row)
+        self.assertEqual(row.count("owner:"), 1)
+        rows_status = json.loads(run([FML, "status", "--json"], env=self.env, cwd=self.home, check=True).stdout)
+        self.assertNotIn("unreadable", json.dumps(rows_status.get("errors", [])))
+
+    def test_dispatch_applies_landing_gate_like_direct_worker_start(self):
+        sha = "b" * 40
+        brief = self.build_brief("land.md", project="alpha", kind="ship", base="main",
+                                 body=f"Implement feature A.\nLand {self.proj_a} main feat {sha}\n")
+        p = run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--goal", "goal-land"],
+                env=self.env, cwd=self.home)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("hard rule 2", p.stderr)
+        self.assertEqual(self.read_orca_state()["tasks"], [])
+        self.assertEqual(self.intents(), [])
+
+        (self.home / "state" / "afk.md").write_text("away\n", encoding="utf-8")
+        order = self.t / "land-order.md"
+        order.write_text(f"Land {self.proj_a} main feat {sha}\n", encoding="utf-8")
+        p_afk = run([FML, "dispatch", "--project", "alpha", "--brief", str(order), "--goal", "goal-afk"],
+                    env=self.env, cwd=self.home)
+        self.assertNotEqual(p_afk.returncode, 0)
+        self.assertIn("local-only landing waits for the captain's return", p_afk.stderr)
+        self.assertEqual(self.read_orca_state()["tasks"], [])
+
+    def test_retry_placement_uses_verified_host_and_fails_closed_without_one(self):
+        brief = self.build_brief("retry-host.md", project="alpha", kind="ship", base="main")
+        st = self.read_orca_state()
+        st["tasks"].append({"id": "task_r2", "run_id": "run_main", "status": "failed",
+                            "spec": brief.read_text(encoding="utf-8")})
+
+        def detail(disp, projection, server=None):
+            rec = {"dispatch": {"id": disp, "runId": "run_main", "taskId": "task_r2", "status": "failed",
+                                "host": "local", "assigneeHandle": "term_x"},
+                   "worker": {"state": "failed"}, "projection": projection,
+                   "terminalState": "released", "liveness": "exited"}
+            if server:
+                rec["server"] = server
+            return rec
+
+        st["worker_details"]["ctx_loc"] = detail("ctx_loc", {"host": {"id": "local"}, "liveness": {"verdict": "exited"}})
+        st["worker_details"]["ctx_srv"] = detail("ctx_srv", {"liveness": {"verdict": "exited"}}, {"name": "paired-box"})
+        st["worker_details"]["ctx_nohost"] = detail("ctx_nohost", {"liveness": {"verdict": "exited"}})
+        self.write_orca_state(st)
+        tail = (f"--task task_r2 --run run_main --worktree new-child --repo path:{self.proj_a} --base-branch main "
+                "--agent codex --model model-ship --effort high")
+
+        self.allowed(self.bash(f"orca orchestration worker-start --environment local --retry-of ctx_loc {tail}"))
+        self.denied(self.bash(f"orca orchestration worker-start --on paired-box --retry-of ctx_loc {tail}"),
+                    "ran on local")
+        self.denied(self.bash(f"orca orchestration worker-start --environment local --retry-of ctx_srv {tail}"),
+                    "pass explicit --on paired-box")
+        # dispatch.host is not a verified worker-show host field: no silent fallback to this machine
+        self.denied(self.bash(f"orca orchestration worker-start --environment local --retry-of ctx_nohost {tail}"),
+                    "cannot determine original host")
+        p = run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--task", "task_r2",
+                 "--retry-of", "ctx_nohost", "--goal", "goal-nohost"], env=self.env, cwd=self.home)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("cannot determine original host", p.stderr)
+
+    def test_context_reports_malformed_intent_wal_as_unknown(self):
+        idir = self.home / "state" / "intents"
+        idir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (idir / "bad.json").write_text(json.dumps({"intent_id": "not-a-uuid", "phase": "prepared"}),
+                                       encoding="utf-8")
+        ctx = run([FML, "context"], env=self.env, cwd=self.home, check=True).stdout
+        self.assertIn("pending_intents=unknown", ctx)
+        self.assertIn("recovery_required=unknown", ctx)
+        self.assertNotIn("pending_intents=1", ctx)
+
 
 if __name__ == "__main__":
     main()
@@ -1046,6 +1134,42 @@ class StateAndDispatchT8(GuardBase):
         p_rb = run([FML, "migrate", "--backlog", "--rollback"], env=self.env, cwd=self.home, check=True)
         self.assertEqual(book.read_bytes(), before)
 
+    def test_backlog_migration_reapplies_after_posttool_adds_legacy_row_and_rollback_is_chained(self):
+        book = self.home / "data" / "backlog.md"
+        book.write_text(
+            "# Backlog\n\n## Held for captain\n\n## Open work\n"
+            "- [ctx_a] auto-recorded 2026-12-13 10:00: worker started. owner: run_1 / task_1 / ctx_a. "
+            "next: supervisor, edit this line (project, mode, outcome).\n\n## Done\n",
+            encoding="utf-8",
+        )
+        original = book.read_bytes()
+        run([FML, "migrate", "--backlog", "--apply"], env=self.env, cwd=self.home, check=True)
+
+        # PostToolUse fallback later records another direct worker-start in legacy form
+        with book.open("a", encoding="utf-8") as fh:
+            fh.write("- [ctx_b] auto-recorded 2026-12-14 09:00: worker started. owner: run_2 / task_2 / ctx_b. "
+                     "next: supervisor, edit this line (project, mode, outcome).\n")
+        before_second = book.read_bytes()
+
+        p_dry = run([FML, "migrate", "--backlog", "--dry-run"], env=self.env, cwd=self.home)
+        self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+        self.assertIn("migrated_rows=1", p_dry.stdout)
+        p_app = run([FML, "migrate", "--backlog", "--apply"], env=self.env, cwd=self.home)
+        self.assertEqual(p_app.returncode, 0, p_app.stderr)
+        migrated = book.read_text(encoding="utf-8")
+        self.assertNotIn("auto-recorded", migrated)
+        self.assertIn("owner: run_1 / task_1 / ctx_a", migrated)
+        self.assertIn("owner: run_2 / task_2 / ctx_b", migrated)
+
+        run([FML, "migrate", "--backlog", "--rollback"], env=self.env, cwd=self.home, check=True)
+        self.assertEqual(book.read_bytes(), before_second)
+        # The earlier migration stays recorded; rolling it back now would discard the new row, so it is refused
+        p_rb1 = run([FML, "migrate", "--backlog", "--rollback"], env=self.env, cwd=self.home)
+        self.assertEqual(p_rb1.returncode, 3)
+        self.assertEqual(book.read_bytes(), before_second)
+        run([FML, "migrate", "--backlog", "--rollback", "--force"], env=self.env, cwd=self.home, check=True)
+        self.assertEqual(book.read_bytes(), original)
+
     def test_t8_posttool_fallback_deduplicates_linked_dispatch_and_context_surfaces_pending_intents(self):
         brief = self.build_brief("dedup.md", project="alpha", kind="ship", base="main")
         p = run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--goal", "goal-dedup", "--json"],
@@ -1077,6 +1201,94 @@ class StateAndDispatchT8(GuardBase):
         # Direct tampering with state/intents/ is denied by PreToolUse
         self.denied(self.tool("Write", self.home / "state" / "intents" / "fake.json"), "hard rule 1")
         self.denied(self.bash("echo '{}' > state/intents/fake.json"), "protected supervisor record")
+
+    def test_dispatch_onto_existing_held_goal_keeps_free_text_commitments_and_prior_owner(self):
+        review = "review=https://github.com/demo/repo/pull/9@" + "a" * 40
+        held = ("- [hold-1] until=2027-01-01 choose deployment window; commit: notify ops before cutover. "
+                "owner: run_h / task_h / ctx_h. answer: \"use Sunday 02:00 UTC\" " + review
+                + ' cleanup={"worktree": "old-child"}')
+        book = self.home / "data" / "backlog.md"
+        book.write_text(f"# Backlog\n\n## Held for captain\n{held}\n\n## Open work\n\n## Done\n", encoding="utf-8")
+        brief = self.build_brief("held.md", project="alpha", kind="ship", base="main")
+        res = json.loads(run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--goal", "hold-1",
+                              "--json"], env=self.env, cwd=self.home, check=True).stdout)
+        rows = [l for l in book.read_text(encoding="utf-8").splitlines() if l.startswith("- [hold-1] ")]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        for kept in ("until=2027-01-01", "choose deployment window; commit: notify ops before cutover.",
+                     'answer: "use Sunday 02:00 UTC"', review, 'cleanup={"worktree": "old-child"}',
+                     "prev=run_h/task_h/ctx_h", "runs=run_h"):
+            self.assertIn(kept, row)
+        self.assertTrue(row.startswith("- [hold-1] until=2027-01-01 "))
+        self.assertIn(f"owner: {res['run_id']} / {res['task_id']} / {res['dispatch_id']}.", row)
+        self.assertEqual(row.count("owner:"), 1)
+        rows_status = json.loads(run([FML, "status", "--json"], env=self.env, cwd=self.home, check=True).stdout)
+        self.assertNotIn("unreadable", json.dumps(rows_status.get("errors", [])))
+
+    def test_dispatch_applies_landing_gate_like_direct_worker_start(self):
+        sha = "b" * 40
+        brief = self.build_brief("land.md", project="alpha", kind="ship", base="main",
+                                 body=f"Implement feature A.\nLand {self.proj_a} main feat {sha}\n")
+        p = run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--goal", "goal-land"],
+                env=self.env, cwd=self.home)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("hard rule 2", p.stderr)
+        self.assertEqual(self.read_orca_state()["tasks"], [])
+        self.assertEqual(self.intents(), [])
+
+        (self.home / "state" / "afk.md").write_text("away\n", encoding="utf-8")
+        order = self.t / "land-order.md"
+        order.write_text(f"Land {self.proj_a} main feat {sha}\n", encoding="utf-8")
+        p_afk = run([FML, "dispatch", "--project", "alpha", "--brief", str(order), "--goal", "goal-afk"],
+                    env=self.env, cwd=self.home)
+        self.assertNotEqual(p_afk.returncode, 0)
+        self.assertIn("local-only landing waits for the captain's return", p_afk.stderr)
+        self.assertEqual(self.read_orca_state()["tasks"], [])
+
+    def test_retry_placement_uses_verified_host_and_fails_closed_without_one(self):
+        brief = self.build_brief("retry-host.md", project="alpha", kind="ship", base="main")
+        st = self.read_orca_state()
+        st["tasks"].append({"id": "task_r2", "run_id": "run_main", "status": "failed",
+                            "spec": brief.read_text(encoding="utf-8")})
+
+        def detail(disp, projection, server=None):
+            rec = {"dispatch": {"id": disp, "runId": "run_main", "taskId": "task_r2", "status": "failed",
+                                "host": "local", "assigneeHandle": "term_x"},
+                   "worker": {"state": "failed"}, "projection": projection,
+                   "terminalState": "released", "liveness": "exited"}
+            if server:
+                rec["server"] = server
+            return rec
+
+        st["worker_details"]["ctx_loc"] = detail("ctx_loc", {"host": {"id": "local"}, "liveness": {"verdict": "exited"}})
+        st["worker_details"]["ctx_srv"] = detail("ctx_srv", {"liveness": {"verdict": "exited"}}, {"name": "paired-box"})
+        st["worker_details"]["ctx_nohost"] = detail("ctx_nohost", {"liveness": {"verdict": "exited"}})
+        self.write_orca_state(st)
+        tail = (f"--task task_r2 --run run_main --worktree new-child --repo path:{self.proj_a} --base-branch main "
+                "--agent codex --model model-ship --effort high")
+
+        self.allowed(self.bash(f"orca orchestration worker-start --environment local --retry-of ctx_loc {tail}"))
+        self.denied(self.bash(f"orca orchestration worker-start --on paired-box --retry-of ctx_loc {tail}"),
+                    "ran on local")
+        self.denied(self.bash(f"orca orchestration worker-start --environment local --retry-of ctx_srv {tail}"),
+                    "pass explicit --on paired-box")
+        # dispatch.host is not a verified worker-show host field: no silent fallback to this machine
+        self.denied(self.bash(f"orca orchestration worker-start --environment local --retry-of ctx_nohost {tail}"),
+                    "cannot determine original host")
+        p = run([FML, "dispatch", "--project", "alpha", "--brief", str(brief), "--task", "task_r2",
+                 "--retry-of", "ctx_nohost", "--goal", "goal-nohost"], env=self.env, cwd=self.home)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("cannot determine original host", p.stderr)
+
+    def test_context_reports_malformed_intent_wal_as_unknown(self):
+        idir = self.home / "state" / "intents"
+        idir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (idir / "bad.json").write_text(json.dumps({"intent_id": "not-a-uuid", "phase": "prepared"}),
+                                       encoding="utf-8")
+        ctx = run([FML, "context"], env=self.env, cwd=self.home, check=True).stdout
+        self.assertIn("pending_intents=unknown", ctx)
+        self.assertIn("recovery_required=unknown", ctx)
+        self.assertNotIn("pending_intents=1", ctx)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,8 @@ RUN_TOKEN_RE = re.compile(r"\brun_[\w-]+\b")
 PROJECT_TAG_RE = re.compile(r"\bproject=([a-z0-9][a-z0-9._-]{0,63})\b")
 INTENT_TAG_RE = re.compile(r"\bintent=([0-9a-f-]{36})\b")
 RUNS_TAG_RE = re.compile(r"\bruns=([a-zA-Z0-9_,.-]+)")
+PREV_TAG_RE = re.compile(r"(?:^|(?<=\s))prev=(\S+)")
+LINK_TOKEN_RE = re.compile(r"(?:^|\s+)(?:project|delivery|base|placement|intent|runs|prev)=\S+")
 LEGACY_AUTO_RE = re.compile(r"\bauto-recorded\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\s*worker started\.?\s*")
 LEGACY_NEXT_RE = re.compile(r"\s*next:\s*supervisor,\s*edit this line\s*\([^)]*\)\.?")
 
@@ -204,7 +206,6 @@ def update_goal_link(
     task_id,
     dispatch_id,
     intent_id=None,
-    objective=None,
 ):
     """Atomically insert or update a cross-system link row in data/backlog.md under flock.
 
@@ -236,22 +237,24 @@ def update_goal_link(
                     raise ValueError(f"duplicate goal_id {goal_id} in data/backlog.md")
                 found_idx, found_sect, found_old = i, sect, m.group(2)
 
-        parts = []
+        kept = ""
         preserved_runs = set()
-        preserved_extras = []
+        prev_refs = []
         if found_old:
-            # Keep until=..., review=..., cleanup=..., and previous run IDs
-            um = re.match(r"^(until=\S+)\s+", found_old)
-            if um:
-                parts.append(um.group(1))
+            kept = found_old
             for r in RUN_TOKEN_RE.findall(found_old):
                 if r != run_id:
                     preserved_runs.add(r)
-            for pat in (r"\breview=https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9]\d*@[a-f0-9]{40}\b",
-                        r"\bcleanup=\{.*\}"):
-                for mm in re.finditer(pat, found_old):
-                    preserved_extras.append(mm.group(0))
+            pm = PREV_TAG_RE.search(found_old)
+            if pm:
+                prev_refs.extend(ref for ref in pm.group(1).split(",") if ref)
+            om = OWNER_RE.search(found_old)
+            if om and om.groups() != (run_id, task_id, dispatch_id):
+                prev_refs.append("/".join(om.groups()))
+            kept = re.sub(r"\s*" + OWNER_RE.pattern + r"\.?", "", kept)
+            kept = LINK_TOKEN_RE.sub("", kept).strip()
 
+        parts = [kept] if kept else []
         if project_id and project_id != "-":
             parts.append(f"project={project_id}")
         if delivery:
@@ -260,16 +263,13 @@ def update_goal_link(
             parts.append(f"base={base}")
         if placement:
             parts.append(f"placement={placement}")
-        if objective:
-            clean_obj = " ".join(objective.strip().split())[:120]
-            if clean_obj:
-                parts.append(clean_obj)
         parts.append(f"owner: {run_id} / {task_id} / {dispatch_id}.")
         if preserved_runs:
             parts.append("runs=" + ",".join(sorted(preserved_runs)))
+        if prev_refs:
+            parts.append("prev=" + ",".join(dict.fromkeys(prev_refs)))
         if intent_id:
             parts.append(f"intent={intent_id}")
-        parts.extend(preserved_extras)
         row_text = f"- [{goal_id}] " + " ".join(parts)
 
         if found_idx is not None:
@@ -383,7 +383,6 @@ def collect_status(
     run_filter=None,
     limit=None,
     offset=0,
-    check_reviews=True,
 ):
     """Single shared read-only scoped query engine for `fml status`, watcher, and recovery.
 
@@ -497,7 +496,7 @@ def collect_status(
         when = row["until_date"]
         if when and when > today:
             continue
-        change = review_change_fn(row["body"]) if check_reviews and review_change_fn else None
+        change = review_change_fn(row["body"]) if review_change_fn else None
         if change == "unverified":
             errors.append({"source": "review", "code": "review-" + row["goal_id"], "reason": "GitHub review check unverified"})
         elif change:
@@ -745,22 +744,8 @@ def plan_backlog_migration(data_dir, state_dir):
             preserved_reviews += 1
 
     target_bytes = ("\n".join(out_lines) + "\n").encode("utf-8")
-    manifest_path = data_dir / ".fml-backlog-migration.json"
-    existing = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else None
-    conflicts = []
     cur_sha = sha256_bytes(raw)
     target_sha = sha256_bytes(target_bytes)
-    already_migrated = False
-    if existing:
-        if cur_sha == existing.get("target_sha256") and target_sha == cur_sha:
-            already_migrated = True
-        elif cur_sha != existing.get("target_sha256") and migrated_rows == 0:
-            already_migrated = True
-        elif cur_sha != existing.get("source_sha256") and cur_sha != existing.get("target_sha256"):
-            conflicts.append("data/backlog.md was edited since previous backlog migration")
-    elif migrated_rows == 0:
-        already_migrated = True
-
     return {
         "source_sha256": cur_sha,
         "target_sha256": target_sha,
@@ -768,8 +753,7 @@ def plan_backlog_migration(data_dir, state_dir):
         "migrated_rows": migrated_rows,
         "preserved_runs": sorted(preserved_runs),
         "preserved_reviews": preserved_reviews,
-        "conflicts": conflicts,
-        "already_migrated": already_migrated,
+        "already_migrated": migrated_rows == 0,
     }
 
 
@@ -781,10 +765,7 @@ def format_backlog_dry_run(plan):
         f"migrated_rows={plan['migrated_rows']} preserved_reviews={plan['preserved_reviews']}",
         "preserved_runs: " + (", ".join(plan["preserved_runs"]) if plan["preserved_runs"] else "(none)"),
     ]
-    if plan["conflicts"]:
-        lines.append("conflicts:")
-        lines += [f"  - {c}" for c in plan["conflicts"]]
-    elif plan["already_migrated"]:
+    if plan["already_migrated"]:
         lines.append("status: already migrated (0 changes)")
     else:
         lines.append("status: ready (run `fml migrate --backlog --apply` to back up and migrate)")
@@ -793,10 +774,6 @@ def format_backlog_dry_run(plan):
 
 def apply_backlog_migration(data_dir, state_dir):
     plan = plan_backlog_migration(data_dir, state_dir)
-    if plan["conflicts"]:
-        for c in plan["conflicts"]:
-            print(f"conflict: {c}", file=sys.stderr)
-        return 3
     if plan["already_migrated"]:
         print("already migrated (0 changes)")
         return 0
@@ -840,8 +817,11 @@ def apply_backlog_migration(data_dir, state_dir):
         "target_sha256": plan["target_sha256"],
         "migrated_rows": plan["migrated_rows"],
     }
+    manifest_path = data_dir / ".fml-backlog-migration.json"
+    if manifest_path.is_file():
+        manifest["previous"] = json.loads(manifest_path.read_text(encoding="utf-8"))
     atomic_write_bytes(
-        data_dir / ".fml-backlog-migration.json",
+        manifest_path,
         (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
         mode=0o600,
     )
@@ -883,6 +863,14 @@ def rollback_backlog_migration(data_dir, state_dir, backup_arg=None, force=False
         fcntl.flock(lock, fcntl.LOCK_EX)
         atomic_write_bytes(book, bfile.read_bytes(), mode=0o600)
 
-    manifest_path.unlink()
+    previous = manifest.get("previous")
+    if previous:
+        atomic_write_bytes(
+            manifest_path,
+            (json.dumps(previous, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+            mode=0o600,
+        )
+    else:
+        manifest_path.unlink()
     print("rolled back backlog migration cleanly")
     return 0

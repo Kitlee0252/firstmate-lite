@@ -262,7 +262,7 @@ def session_lines_text(hook):
 
 def context_command(hook):
     out = fml_memory.render_context(
-        HOME, DATA, STATE, fml_rules, session_lines_text, until, pending, hook=hook
+        HOME, DATA, STATE, fml_rules, session_lines_text, until, pending, fml_state.scan_intents, hook=hook
     )
     sys.stdout.write(out)
 
@@ -297,7 +297,7 @@ def migrate_command(args):
             if a.dry_run:
                 plan = fml_state.plan_backlog_migration(DATA, STATE)
                 sys.stdout.write(fml_state.format_backlog_dry_run(plan))
-                sys.exit(3 if plan["conflicts"] else 0)
+                sys.exit(0)
             if a.apply:
                 sys.exit(fml_state.apply_backlog_migration(DATA, STATE))
             sys.exit(fml_state.rollback_backlog_migration(DATA, STATE, backup_arg=a.backup, force=a.force))
@@ -1692,6 +1692,7 @@ def _dispatch_ctx():
         "review_change": review_change,
         "identifier": identifier,
         "dispatch_target_gate": dispatch_target_gate,
+        "landing_gate": landing_gate,
         "fetch_stored_spec": fetch_stored_spec,
         "fml_rules": fml_rules,
         "fml_state": fml_state,

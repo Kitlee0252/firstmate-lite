@@ -164,7 +164,7 @@ def _extract_worker_state_and_liveness(data):
     server = data.get("server") if isinstance(data.get("server"), dict) else {}
     term_state = data.get("terminalState") or res_obj.get("terminalState") or term_res.get("releaseState")
     host = (proj.get("host") or {}).get("id") if isinstance(proj.get("host"), dict) else None
-    host = host or server.get("name") or dispatch.get("host") or data.get("host") or "local"
+    host = host or server.get("name")
     return state, liveness, verdict, term_state, host
 
 
@@ -183,7 +183,10 @@ def check_retry_placement(dispatch_id, on_vals, env_vals, orca_json_fn):
             f"(state={state}, liveness={liveness}, verdict={verdict})"
         )
     if not orig_host or not isinstance(orig_host, str):
-        raise ValueError(f"cannot determine original host of dispatch {dispatch_id}; fail closed")
+        raise ValueError(
+            f"cannot determine original host of dispatch {dispatch_id} from worker-show; fail closed "
+            "(retry with an explicit placement only after confirming where it ran)"
+        )
     if orig_host != "local":
         if not on_vals or on_vals[0] != orig_host:
             raise ValueError(
@@ -215,6 +218,15 @@ def check_task_unblock_allowed(task_id, run_id, orca_json_fn):
                 )
             return
     raise ValueError(f"task {task_id} not found in task-list; refusing --status ready")
+
+
+def _verify_spec(spec_text, cmd, ctx, check_cli=True):
+    """Apply the same landing gate and rule closure as a direct worker-start."""
+    ctx["landing_gate"](spec_text)
+    return ctx["fml_rules"].verify_brief(
+        spec_text, cmd, ctx["data_dir"], ctx["delivery_policy"], ctx["ship_mode"],
+        check_cli=check_cli, orca_repos=ctx["orca_repos"],
+    )
 
 
 # ------------------------------------------------------------ receipt handling
@@ -560,10 +572,7 @@ def dispatch_command(args, ctx):
     brief_text = brief_path.read_text(encoding="utf-8")
 
     # Preliminary rule verification (check_cli=False) to extract canonical header and verify project match
-    pre_header = fml_rules.verify_brief(
-        brief_text, [], data_dir, ctx["delivery_policy"], ctx["ship_mode"],
-        check_cli=False, orca_repos=ctx["orca_repos"],
-    )
+    pre_header = _verify_spec(brief_text, [], ctx, check_cli=False)
     if a.no_project:
         if pre_header["project-id"] != fml_rules.NO_PROJECT:
             raise ValueError("brief is bound to a project; omit --no-project and pass --project")
@@ -601,15 +610,9 @@ def dispatch_command(args, ctx):
     staged_text = _embed_intent_token(brief_text, intent_id)
     if a.task:
         stored_spec = ctx["fetch_stored_spec"](a.task, run_id=resolved_run)
-        header = fml_rules.verify_brief(
-            stored_spec, orca_cmd, data_dir, ctx["delivery_policy"], ctx["ship_mode"],
-            check_cli=True, orca_repos=ctx["orca_repos"],
-        )
+        header = _verify_spec(stored_spec, orca_cmd, ctx)
     else:
-        header = fml_rules.verify_brief(
-            staged_text, orca_cmd, data_dir, ctx["delivery_policy"], ctx["ship_mode"],
-            check_cli=True, orca_repos=ctx["orca_repos"],
-        )
+        header = _verify_spec(staged_text, orca_cmd, ctx)
     if a.terminal:
         ctx["dispatch_target_gate"](header, [a.terminal])
 
@@ -993,11 +996,7 @@ def _execute_recovery_plan(plan, ctx):
         if not cmd or not staged or not Path(staged).is_file():
             return 1, {"intent_id": wal["intent_id"], "action": "unknown_hold", "phase": wal["phase"],
                        "reason": "missing orca_command or staged brief for prepared intent"}
-        spec_text = Path(staged).read_text(encoding="utf-8")
-        ctx["fml_rules"].verify_brief(
-            spec_text, cmd, ctx["data_dir"], ctx["delivery_policy"], ctx["ship_mode"],
-            check_cli=True, orca_repos=ctx["orca_repos"],
-        )
+        _verify_spec(Path(staged).read_text(encoding="utf-8"), cmd, ctx)
         ok, updated = _execute_wal_submission(wal, cmd, ctx)
         return (0 if ok else 1), {
             "intent_id": updated["intent_id"], "action": action, "phase": updated["phase"],
@@ -1015,10 +1014,7 @@ def _execute_recovery_plan(plan, ctx):
         if "--run" not in base_cmd and plan.get("run_id"):
             base_cmd += ["--run", plan["run_id"]]
         # Re-verify stored spec against current disk rules before reusing task
-        ctx["fml_rules"].verify_brief(
-            plan["task_spec"], base_cmd, ctx["data_dir"], ctx["delivery_policy"], ctx["ship_mode"],
-            check_cli=True, orca_repos=ctx["orca_repos"],
-        )
+        _verify_spec(plan["task_spec"], base_cmd, ctx)
         wal["task_id"] = plan["task_id"]
         ok, updated = _execute_wal_submission(wal, base_cmd, ctx)
         return (0 if ok else 1), {
@@ -1034,11 +1030,7 @@ def _execute_recovery_plan(plan, ctx):
             return 1, {"intent_id": wal["intent_id"], "action": "unknown_hold", "phase": wal["phase"],
                        "reason": "missing orca_command or orca_request_id for replay_request"}
         if staged and Path(staged).is_file():
-            spec_text = Path(staged).read_text(encoding="utf-8")
-            ctx["fml_rules"].verify_brief(
-                spec_text, cmd, ctx["data_dir"], ctx["delivery_policy"], ctx["ship_mode"],
-                check_cli=True, orca_repos=ctx["orca_repos"],
-            )
+            _verify_spec(Path(staged).read_text(encoding="utf-8"), cmd, ctx)
         replay_cmd = [t for t in cmd]
         if "--retry-request" not in replay_cmd:
             replay_cmd += ["--retry-request", wal["orca_request_id"]]

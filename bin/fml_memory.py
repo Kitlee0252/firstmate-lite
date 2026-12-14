@@ -147,36 +147,13 @@ def _render_project_index(data_dir, fml_rules):
     return header + "".join(lines)
 
 
-def _scan_pending_intents(state_dir):
-    idir = Path(state_dir) / "intents"
-    if not idir.exists():
-        return 0, False
-    if idir.is_symlink() or not idir.is_dir():
-        return 0, True
-    count = 0
-    unreadable = False
-    for p in sorted(idir.glob("*.json")):
-        if p.is_symlink() or not p.is_file():
-            unreadable = True
-            continue
-        try:
-            obj = json.loads(p.read_bytes().decode("utf-8"))
-            if not isinstance(obj, dict) or "intent_id" not in obj:
-                unreadable = True
-                continue
-            if obj.get("phase") in ("prepared", "submitting", "unknown"):
-                count += 1
-        except (OSError, ValueError):
-            unreadable = True
-    return count, unreadable
-
-
-def _backlog_meta(data_dir, state_dir, until_fn, pending_fn):
+def _backlog_meta(data_dir, state_dir, until_fn, pending_fn, scan_intents_fn):
     """Produce compact recovery/backlog meta without dumping dynamic backlog text."""
     book = Path(data_dir) / "backlog.md"
     notes = pending_fn()
     afk_active = (Path(state_dir) / "afk.md").is_file()
-    pending_intents, intents_err = _scan_pending_intents(state_dir)
+    _, unresolved, intent_errors = scan_intents_fn(state_dir)
+    pending_intents, intents_err = len(unresolved), bool(intent_errors)
     intent_tag = (
         f" pending_intents={pending_intents}" if pending_intents
         else (" pending_intents=unknown" if intents_err else "")
@@ -270,7 +247,7 @@ def _modes_meta(state_dir):
     return block
 
 
-def render_context(home_dir, data_dir, state_dir, fml_rules, session_lines_fn, until_fn, pending_fn, hook=False):
+def render_context(home_dir, data_dir, state_dir, fml_rules, session_lines_fn, until_fn, pending_fn, scan_intents_fn, hook=False):
     """Render full Tier0 startup context: STABLE data first, DYNAMIC meta last (<= 3,450 B)."""
     # 1. Stable prefix first (for prompt-cache friendliness)
     head = f"=== FML CONTEXT (home: {home_dir}) ===\n"
@@ -281,7 +258,7 @@ def render_context(home_dir, data_dir, state_dir, fml_rules, session_lines_fn, u
     session_block = session_lines_fn(hook)
     if session_block and not session_block.endswith("\n"):
         session_block += "\n"
-    recovery_block = _backlog_meta(data_dir, state_dir, until_fn, pending_fn)
+    recovery_block = _backlog_meta(data_dir, state_dir, until_fn, pending_fn, scan_intents_fn)
     modes_block = _modes_meta(state_dir)
     tail = "=== END FML CONTEXT ===\n"
 

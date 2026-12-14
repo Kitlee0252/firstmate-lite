@@ -98,7 +98,8 @@ class RuleClosureT6(GuardBase):
             "id": "req_2", "ok": True,
             "result": {"dispatch": {"id": dispatch_id, "runId": "run_1", "taskId": task_id, "task_id": task_id,
                                     "assigneeHandle": handle, "status": state},
-                       "worker": {"state": state}, "projection": {}},
+                       "worker": {"state": state},
+                       "projection": {"host": {"id": "local"}, "liveness": {"verdict": "exited"}}},
         }), encoding="utf-8")
 
     def show_terminal(self, handle, worktree):
