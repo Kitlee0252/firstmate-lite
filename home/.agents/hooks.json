@@ -1,18 +1,18 @@
 {
   "firstmate-lite": {
     "SessionStart": [
-      { "type": "command", "command": "fml hook sessionstart --agy", "timeout": 30 }
+      { "type": "command", "command": "if command -v fml >/dev/null 2>&1; then fml hook sessionstart --agy; else echo '{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"fml hook error: fml is not on PATH, so supervisor context, session lock and guard are unavailable. Tell the captain.\"}}]}'; fi", "timeout": 30 }
     ],
     "PreToolUse": [
       {
         "matcher": ".*",
         "hooks": [
-          { "type": "command", "command": "fml hook pretool --agy", "timeout": 10 }
+          { "type": "command", "command": "if command -v fml >/dev/null 2>&1; then fml hook pretool --agy; else echo 'fml guard unavailable: fml is not on PATH; this tool call was not checked' >&2; exit 1; fi", "timeout": 10 }
         ]
       }
     ],
     "Stop": [
-      { "type": "command", "command": "fml hook stop --agy", "timeout": 10 }
+      { "type": "command", "command": "if command -v fml >/dev/null 2>&1; then fml hook stop --agy; else echo 'fml hook error: fml is not on PATH' >&2; fi", "timeout": 10 }
     ]
   }
 }

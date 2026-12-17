@@ -72,4 +72,5 @@ firstmate-lite 是专为 Orca 做的轻量化 Firstmate：保留 Firstmate 的�
 - `fml hold ID "问题" --until YYYY-MM-DD` 延期至本地日期，省略日期即立即显示。
 - `fml answer ID "原话"` 结束问题，仍有工作时加 `--release` 转回进行中。
 - 启动时 `fml context` 仅给出 Tier2 恢复摘要（在途/待决定/离线留言计数与 `recovery_required` 标志）；存在在途、待决定、离席或未知状态时请打开 `data/backlog.md` 或 `state/afk.md` 全文核对。
+- 权限边界与威胁模型：普通模式是面向受信用户的防误操作守卫（契约 + 钩子 + `bin/fml-guard.py`），不是针对恶意 Agent 的安全沙箱。运行 `fml security [--json]` 可查看各端边界：当前 `claude`、`codex`、`agy`、`gemini` 全部诚实报告 `STRICT_UNAVAILABLE`，`fml --strict` 会直接以退出码 2 拒绝而不会静默降级。同用户 `chmod` 不算隔离，未通过全部 T9 负向实测前不会删除守卫中的 Shell 检查。钩子在缺少 `fml`、`python3` 或载荷损坏时会显式报错，不再静默跳过。
 - 详见[派工](../skills/firstmate-lite/references/dispatch.md)、[落地校验](../skills/firstmate-lite/references/landing.md)和[能力边界](PARITY.md)。

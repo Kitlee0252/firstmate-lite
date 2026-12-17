@@ -1839,8 +1839,40 @@ def watch(binding):
                 WATCH.unlink()
 
 
+# ------------------------------------------------------------ permission boundary
+# Ordinary mode is a mistake guard (hooks + this file), not a sandbox against a hostile agent.
+# Strict mode is claimed only for a harness/OS pair that passed every PR4 negative test; none has.
+# Evidence: docs/TESTS.md "Permission boundary". Same-owner chmod is never counted as isolation.
+SECURITY = {
+    "claude": "PreToolUse guard and read-only additionalDirectories; native sandbox and Edit/Write/MultiEdit/Bash "
+              "negative tests need live model turns (UNTESTED)",
+    "codex": "macOS `codex sandbox -P` blocks shell, subprocess and symlink writes on canaries "
+             "(tests/probe_codex_seatbelt.py), but apply_patch and approval routing are UNTESTED and Orca IPC is "
+             "denied inside the profile; Linux sandbox UNTESTED",
+    "agy": "PreToolUse guard; live SessionStart lock, PreToolUse and Stop not verified, no native file boundary",
+    "gemini": "launcher lock only; no project hooks",
+}
+
+
+def security_command(args):
+    if args and args[0] == "status":
+        args = args[1:]
+    if args not in ([], ["--json"]):
+        sys.stderr.write("usage: fml security [status] [--json]\n")
+        sys.exit(64)
+    rows = {h: {"mode": "ordinary", "strict": "STRICT_UNAVAILABLE", "evidence": why} for h, why in SECURITY.items()}
+    if args:
+        print(json.dumps({"strict_available": False, "harnesses": rows}, indent=2))
+        return
+    print("ordinary mode: hooks and the guard prevent mistakes; not a sandbox against a hostile agent")
+    for h, row in rows.items():
+        print(f"- {h}: {row['strict']} ({row['evidence']})")
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "security":
+        return security_command(argv[2:])
     if cmd == "holds-lock":
         sys.exit(0 if holds_lock() else 1)
     if cmd == "owner-alive":
@@ -1931,7 +1963,8 @@ def main(argv):
         try:
             payload = json.loads(sys.stdin.read() or "{}")
         except ValueError:
-            return  # malformed transport fails open, like Firstmate's hooks
+            sys.stderr.write(f"fml guard: malformed {ev} hook payload; check skipped\n")
+            return  # malformed transport fails open, like Firstmate's hooks, but never silently
         if ev == "pretool":
             if agy:
                 agy_pretool(payload)

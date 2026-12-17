@@ -1,9 +1,10 @@
 #!/bin/sh
 # fml - firstmate-lite supervisor, private context and home lock.
-#   fml [claude|codex|agy|gemini] [--force] [--dry-run] [-- harness args...]
+#   fml [claude|codex|agy|gemini] [--force] [--dry-run] [-- harness args...]  (--strict is refused: no harness is proven)
 #   fml context [--hook]       print captain prefs, held decisions, open work, mode (--hook claims a free lock first)
 #   fml status [--project ID|--run ID] [--json]  read-only scoped Run coverage and supervision mode
 #   fml cli                    selected Orca executable (one path)
+#   fml security [status] [--json]  permission boundary per harness (ordinary mode guard; strict unavailable)
 #   fml cleanup --check TASK   read-only delivery candidate, never removes a workspace
 #   fml lock status|release    inspect or clear the per-home session lock
 #   fml inbox note TEXT | list | reply [--] ID [--] TEXT... | reply ID - (stdin) | receipts
@@ -98,7 +99,10 @@ cmd_context() {
 # One per-session watcher, also restarted by trusted SessionStart and Stop hooks.
 guard() {
   g="$REPO/bin/fml-guard.py"
-  command -v python3 >/dev/null 2>&1 && [ -f "$g" ] || return 127 # hooks fail open without python3
+  if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$g" ]; then
+    echo "fml: guard unavailable (python3 or $g missing); this hook did not run" >&2
+    return 127 # ordinary mode fails open, but never silently
+  fi
   FML_HOME="$HOME_DIR" python3 -I "$g" "$@"
 }
 
@@ -111,6 +115,7 @@ launch() {
     case "$1" in
       --force) force=1 ;;
       --dry-run) dry=1 ;;
+      --strict) CODE=2 die "strict mode is unavailable for $harness (STRICT_UNAVAILABLE); see 'fml security'. Launch without --strict for ordinary mode." ;;
       --) shift; break ;;
       *) die "unknown option: $1" ;;
     esac
@@ -147,7 +152,7 @@ launch() {
 
 case "${1:-}" in
   context) shift; cmd_context "$@" ;;
-  lock|status|cli) guard "$@" ;;
+  lock|status|cli|security) guard "$@" ;;
   home) echo "$HOME_DIR" ;;
   hook)
     if [ "${3:-}" = --agy ]; then
@@ -163,6 +168,6 @@ case "${1:-}" in
   hold|answer|inbox|verify|brief|dispatch|recover|release|migrate|ensure|watch|cleanup) guard "$@" ;;
   allow-edit) shift; case "$#:${1:-}" in 1:/*) ;; *) die "usage: fml allow-edit <absolute path>" ;; esac
     mkdir -p "$HOME_DIR" && echo "$1" >> "$HOME_DIR/.fml-exceptions" && echo "supervisor may edit $1 (listed in $HOME_DIR/.fml-exceptions)" ;;
-  -h|--help|help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) launch "$@" ;;
 esac
