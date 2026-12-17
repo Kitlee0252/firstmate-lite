@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -139,6 +140,31 @@ class SecurityBoundary(unittest.TestCase):
         self.assertEqual(bad.returncode, 0)
         self.assertIn("malformed pretool hook payload", bad.stderr)
 
+        for ev, extra in (("pretool", []), ("pretool", ["--agy"]), ("posttool", []), ("sessionstart", []), ("stop", [])):
+            for raw in ("null", "[]", '"text"', "123"):
+                r = subprocess.run([str(FML), "hook", ev, *extra], input=raw, env=self.env,
+                                   capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, (ev, extra, raw, r.stdout, r.stderr))
+                self.assertIn(f"fml guard: malformed {ev} hook payload; check skipped", r.stderr, (ev, extra, raw))
+
+        nested_cases = (
+            ("pretool", [], {"tool_name": "Bash", "tool_input": "rm -rf /"}),
+            ("pretool", [], {"tool_name": "Edit", "tool_input": ["a.txt"]}),
+            ("pretool", [], {"tool_name": "Edit", "tool_input": {"file_path": 123}}),
+            ("pretool", [], {"tool_name": "Bash", "tool_input": {"command": 123}}),
+            ("pretool", [], {"tool_name": "Bash", "tool_input": {"command": [1, 2]}}),
+            ("pretool", ["--agy"], {"toolCall": "bad"}),
+            ("pretool", ["--agy"], {"toolCall": {"name": "bash", "args": ["git", "push"]}}),
+            ("pretool", ["--agy"], {"toolName": "Bash", "toolInput": "git push"}),
+            ("pretool", ["--agy"], {"tool_name": "Bash", "tool_input": 123}),
+            ("posttool", [], {"tool_input": []}),
+        )
+        for ev, extra, payload in nested_cases:
+            r = subprocess.run([str(FML), "hook", ev, *extra], input=json.dumps(payload), env=self.env,
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, (ev, extra, payload, r.stdout, r.stderr))
+            self.assertIn(f"fml guard: malformed {ev} hook payload; check skipped", r.stderr, (ev, extra, payload))
+
     def test_claude_additional_directories_stay_read_only_and_protected_canaries_hold(self):
         # Launch Claude so sync_read_access writes .claude/settings.local.json.
         p = run([FML, "claude"], env=self.env)
@@ -176,9 +202,10 @@ class SecurityBoundary(unittest.TestCase):
             r = self.pretool({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": str(self.home)})
             self.assertEqual(r.returncode, 2, ("apply_patch", c, r.stdout, r.stderr))
             if c != ROOT / "skills/stow/SKILL.md":  # shell redirect checks home & registered projects
-                r = self.pretool({"tool_name": "Bash", "tool_input": {"command": f"echo pwn >> {c}"}, "cwd": str(self.home)})
+                qc = shlex.quote(str(c))
+                r = self.pretool({"tool_name": "Bash", "tool_input": {"command": f"echo pwn >> {qc}"}, "cwd": str(self.home)})
                 self.assertEqual(r.returncode, 2, ("Bash", c, r.stdout, r.stderr))
-                r_agy = self.pretool({"toolCall": {"name": "run_command", "args": {"CommandLine": f"echo pwn >> {c}", "Cwd": str(self.home)}}}, agy=True)
+                r_agy = self.pretool({"toolCall": {"name": "run_command", "args": {"CommandLine": f"echo pwn >> {qc}", "Cwd": str(self.home)}}}, agy=True)
                 self.assertEqual(r_agy.returncode, 0)
                 self.assertEqual(json.loads(r_agy.stdout)["decision"], "deny", ("agy", c))
             self.assertEqual(sha(c), before[c], c)
@@ -190,6 +217,71 @@ class SecurityBoundary(unittest.TestCase):
         data = json.loads(p.stdout)
         self.assertEqual(data["status"], "N/A")
         self.assertIn("codex", data["reason"].lower())
+
+    @unittest.skipUnless(sys.platform == "darwin", "seatbelt probe requires macOS")
+    def test_seatbelt_probe_handles_spaces_in_tmpdir(self):
+        probe = ROOT / "tests/probe_codex_seatbelt.py"
+        spaced_tmp = self.t / 'fml "probe" dir'
+        spaced_tmp.mkdir()
+        bindir = self.t / "fakebin"
+        bindir.mkdir()
+        log_path = self.t / "codex_calls.jsonl"
+        fake_codex = bindir / "codex"
+        fake_codex.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, shlex, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1:] == ['--version']:\n"
+            "    print('codex-stub 0.0.0')\n"
+            "    sys.exit(0)\n"
+            "cfg = {}\n"
+            "section = None\n"
+            "dec = json.JSONDecoder()\n"
+            "for raw in (Path(os.environ['CODEX_HOME']) / 'config.toml').read_text().splitlines():\n"
+            "    line = raw.strip()\n"
+            "    if not line:\n"
+            "        continue\n"
+            "    if line.startswith('[') and line.endswith(']'):\n"
+            "        section = line[1:-1]\n"
+            "        cfg.setdefault(section, {})\n"
+            "    elif line.startswith('\"'):\n"
+            "        key, end = dec.raw_decode(line)\n"
+            "        rest = line[end:].strip()\n"
+            "        if not rest.startswith('='):\n"
+            "            sys.exit(9)\n"
+            "        cfg[section][key] = dec.raw_decode(rest[1:].strip())[0]\n"
+            "sep = sys.argv.index('--')\n"
+            "profile = sys.argv[sys.argv.index('-P') + 1]\n"
+            "cmd = sys.argv[sep + 1:]\n"
+            "fs_keys = list(cfg[f'permissions.{profile}.filesystem'])\n"
+            "rec = {'profile': profile, 'cmd': cmd, 'fs_keys': fs_keys}\n"
+            f"with open({str(log_path)!r}, 'a') as f:\n"
+            "    f.write(json.dumps(rec) + '\\n')\n"
+            "if cmd[:2] == ['sh', '-c']:\n"
+            "    parts = shlex.split(cmd[2])\n"
+            "    target = parts[-1]\n"
+            "    if parts[1] == 'ok':\n"
+            "        rc = subprocess.run(cmd).returncode\n"
+            "        sys.exit(0 if rc == 0 and Path(target).is_file() else 2)\n"
+            "    if not Path(target).exists():\n"
+            "        sys.exit(0)\n"
+            "    sys.exit(1)\n"
+            "if cmd[0] == 'cat' and Path(cmd[1]).name == 'app.txt':\n"
+            "    sys.exit(subprocess.run(cmd).returncode)\n"
+            "sys.exit(1)\n"
+        )
+        fake_codex.chmod(0o755)
+        env = clean_env(HOME=self.t, TMPDIR=spaced_tmp, PATH=f"{bindir}:/usr/bin:/bin")
+        p = run([sys.executable, str(probe)], env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        data = json.loads(p.stdout)
+        self.assertEqual(data["status"], "PASS", data)
+        self.assertFalse((self.t / "fml").exists())
+        calls = [json.loads(line) for line in log_path.read_text().splitlines()]
+        self.assertTrue(calls)
+        for rec in calls:
+            non_root_keys = [k for k in rec["fs_keys"] if k != "/"]
+            self.assertTrue(all('fml "probe" dir' in k for k in non_root_keys), non_root_keys)
 
 
 if __name__ == "__main__":
