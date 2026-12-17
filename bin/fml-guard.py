@@ -482,9 +482,7 @@ def edit_allowed(path, cwd):
 
 
 def check_edit_tool(tool, inp, cwd):
-    path = inp.get("file_path") or inp.get("notebook_path") or ""
-    if path and not isinstance(path, str):
-        raise _MalformedHookPayload("file_path")
+    path = _hook_str(inp, "file_path") or _hook_str(inp, "notebook_path")
     if path and not edit_allowed(path, cwd):
         deny(f"hard rule 1: the supervisor edits only its own data/ and state/ ({tool} on {path} refused). "
              "Dispatch an Orca worker for project or contract changes; the captain can authorise one exact path with `fml allow-edit`.")
@@ -1284,32 +1282,40 @@ def _hook_dict(obj, key):
     return val
 
 
+def _hook_str(obj, key):
+    val = obj.get(key)
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        raise _MalformedHookPayload(key)
+    return val
+
+
 def agy_pretool(payload):
     call = _hook_dict(payload, "toolCall")
-    tool = call.get("name") or payload.get("tool_name") or payload.get("toolName")
+    tool = _hook_str(call, "name") or _hook_str(payload, "tool_name") or _hook_str(payload, "toolName")
     args = _hook_dict(call, "args")
     if tool in ("invoke_subagent", "define_subagent"):
         deny("Dispatch an Orca worker instead of a native subagent.")
     if not tool or tool in ("run_command", "bash", "Bash"):
-        command = (args.get("CommandLine") or args.get("command")
-                   or _hook_dict(payload, "toolInput").get("command")
-                   or _hook_dict(payload, "tool_input").get("command"))
-        if isinstance(command, str) and command:
-            cwd = args.get("Cwd") or payload.get("cwd")
-            check_bash(command, cwd if isinstance(cwd, str) and cwd else os.getcwd())
+        command = (_hook_str(args, "CommandLine") or _hook_str(args, "command")
+                   or _hook_str(_hook_dict(payload, "toolInput"), "command")
+                   or _hook_str(_hook_dict(payload, "tool_input"), "command"))
+        if command:
+            cwd = _hook_str(args, "Cwd") or _hook_str(payload, "cwd") or os.getcwd()
+            check_bash(command, cwd)
 
 
 def pretool(payload):
-    tool, inp = payload.get("tool_name", ""), _hook_dict(payload, "tool_input")
-    cwd = payload.get("cwd")
-    cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+    tool, inp = _hook_str(payload, "tool_name"), _hook_dict(payload, "tool_input")
+    cwd = _hook_str(payload, "cwd") or os.getcwd()
     if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
         check_edit_tool(tool, inp, cwd)
     elif tool == "apply_patch":  # Codex's edit tool carries the patch text
-        for f in re.findall(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$", str(inp.get("command", "")), re.M):
+        for f in re.findall(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$", _hook_str(inp, "command"), re.M):
             check_edit_tool(tool, {"file_path": f.strip()}, cwd)
-    elif tool == "Bash" or (tool in ("shell", "local_shell") and inp.get("command")):
-        c = inp.get("command", "")
+    elif tool in ("Bash", "shell", "local_shell"):
+        c = inp.get("command")
         if c is None:
             return
         if isinstance(c, list):
@@ -1318,7 +1324,8 @@ def pretool(payload):
             c = " ".join(c)
         elif not isinstance(c, str):
             raise _MalformedHookPayload("command")
-        check_bash(c, cwd)
+        if c:
+            check_bash(c, cwd)
 
 
 # ------------------------------------------------------------ record keeping
@@ -1479,7 +1486,7 @@ def backlog_context():
 def posttool(payload):
     """Fallback protection (retained until live Orca recovery is proven): record unlinked worker-starts."""
     inp = _hook_dict(payload, "tool_input")
-    cmd = inp.get("command", "") if isinstance(inp.get("command", ""), str) else ""
+    cmd = _hook_str(inp, "command")
     if "orchestration" not in cmd or "worker-start" not in cmd or not holds_lock():
         return
     resp = json.dumps(payload.get("tool_response", ""))  # real output is `dispatchId=ctx_.. taskId=..`; --json output is JSON
