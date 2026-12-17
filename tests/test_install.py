@@ -291,6 +291,59 @@ class Install(unittest.TestCase):
         self.assertEqual(rules.read_text(), current)
 
     def test_previous_settings_and_codex_hooks_copies_are_upgraded(self):
+        old_hooks = {
+            "SessionStart": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "command -v fml >/dev/null 2>&1 && fml context --hook || true",
+                            "timeout": 10,
+                        },
+                        {
+                            "type": "command",
+                            "command": "command -v fml >/dev/null 2>&1 && fml hook sessionstart || true",
+                            "timeout": 10,
+                        },
+                    ]
+                }
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "command -v fml >/dev/null 2>&1 && fml hook pretool",
+                            "timeout": 10,
+                        }
+                    ],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "command -v fml >/dev/null 2>&1 && fml hook posttool || true",
+                            "timeout": 10,
+                        }
+                    ],
+                }
+            ],
+            "Stop": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "command -v fml >/dev/null 2>&1 && fml hook stop || true",
+                            "timeout": 10,
+                        }
+                    ]
+                }
+            ],
+        }
         userprompt_block = (
             '    "UserPromptSubmit": [\n'
             '      {\n'
@@ -305,27 +358,72 @@ class Install(unittest.TestCase):
             '    ],\n'
         )
         cur_settings = (ROOT / "home/.claude/settings.json").read_text()
-        prev_settings = cur_settings.replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
+        cur_obj = json.loads(cur_settings)
+        prev_1935 = json.dumps({
+            "env": cur_obj["env"],
+            "permissions": cur_obj["permissions"],
+            "hooks": old_hooks,
+        }, indent=2) + "\n"
+        prev_settings = prev_1935.replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
         pre_compact = prev_settings.replace('  "env": {\n    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"\n  },\n', "")
         cfg = self.fmhome / ".claude/settings.json"
         cfg.parent.mkdir(parents=True)
-        for old in (pre_compact, prev_settings):
+        for old in (pre_compact, prev_settings, prev_1935):
             cfg.write_text(old)
             self.inst()
             self.assertEqual(cfg.read_text(), cur_settings)
 
         cur_hooks = (ROOT / "home/.codex/hooks.json").read_text()
-        prev_hooks = cur_hooks.replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
+        codex_old = dict(old_hooks)
+        codex_old["PreToolUse"] = [
+            {
+                "matcher": "Bash|apply_patch",
+                "hooks": old_hooks["PreToolUse"][0]["hooks"],
+            }
+        ]
+        prev_hooks_1935 = json.dumps({"hooks": codex_old}, indent=2) + "\n"
+        prev_hooks = prev_hooks_1935.replace('    "Stop": [\n', userprompt_block + '    "Stop": [\n')
         hooks = self.fmhome / ".codex/hooks.json"
         hooks.parent.mkdir(parents=True, exist_ok=True)
-        hooks.write_text(prev_hooks)
+        for old in (prev_hooks, prev_hooks_1935):
+            hooks.write_text(old)
+            self.inst()
+            self.assertEqual(hooks.read_text(), cur_hooks)
+
+        cur_agy = (ROOT / "home/.agents/hooks.json").read_text()
+        prev_agy = (
+            '{\n'
+            '  "firstmate-lite": {\n'
+            '    "SessionStart": [\n'
+            '      { "type": "command", "command": "fml hook sessionstart --agy", "timeout": 30 }\n'
+            '    ],\n'
+            '    "PreToolUse": [\n'
+            '      {\n'
+            '        "matcher": ".*",\n'
+            '        "hooks": [\n'
+            '          { "type": "command", "command": "fml hook pretool --agy", "timeout": 10 }\n'
+            '        ]\n'
+            '      }\n'
+            '    ],\n'
+            '    "Stop": [\n'
+            '      { "type": "command", "command": "fml hook stop --agy", "timeout": 10 }\n'
+            '    ]\n'
+            '  }\n'
+            '}\n'
+        )
+        agy_hooks = self.fmhome / ".agents/hooks.json"
+        agy_hooks.parent.mkdir(parents=True, exist_ok=True)
+        agy_hooks.write_text(prev_agy)
         self.inst()
-        self.assertEqual(hooks.read_text(), cur_hooks)
+        self.assertEqual(agy_hooks.read_text(), cur_agy)
 
     def test_old_settings_copy_is_upgraded_but_a_hand_edited_one_is_kept(self):
         # Reconstruct the SessionStart-only release without requiring Git history.
-        settings = json.loads((ROOT / "home/.claude/settings.json").read_text())
-        first = settings["hooks"]["SessionStart"][0]["hooks"][0]
+        first = {
+            "type": "command",
+            "command": "command -v fml >/dev/null 2>&1 && fml context --hook || true",
+            "timeout": 10,
+        }
         old = {"hooks": {"SessionStart": [{"hooks": [first]}]}}
         cfg = self.fmhome / ".claude/settings.json"
         cfg.parent.mkdir(parents=True)

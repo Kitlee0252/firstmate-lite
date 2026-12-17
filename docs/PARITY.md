@@ -27,7 +27,7 @@ Use [TESTS.md](TESTS.md) for observed delivery and harness behavior.
 | Supervisor choice and core | A3-4, harness-adapters | `fml claude`, `fml codex`, `fml agy`, `--dry-run` | Lite | test_fml.py, test_core_size.py, test_session_start.py, [agy probe limits](TESTS.md#sessionstart-probes) |
 | Single writer and read-only recovery | fm-session-lock-lib.sh | SessionStart binds kernel start identity and ancestry for Claude, agy and embedded Codex. Shared Codex servers stay read-only. Launchers exit 75 on contention. | Lite | test_session_start.py, test_guard.py Pretool, test_parity.py |
 | Startup, persisted modes, bounded memory | session-start-recovery, C Startup memory budget | `fml context` (Tier0: stable core prefs + project index first, dynamic session/supervision/recovery/mode flags last; UTF-8 char-safe truncation; <= 10,000 B own startup payload; explicit `fml migrate --dry-run\|--apply\|--rollback`) | Lite | Fml, Parity, test_memory_migration.py, bench_context.py --offline |
-| Keep supervisor out of code and publishing | A1, fm-guard.sh | `fml hook pretool` covers project edits, contract, Git, publishing and steering, `fml allow-edit PATH` is an operator exception | Lite | Pretool, trusted C/X hooks and agy shell commands |
+| Keep supervisor out of code and publishing | A1, fm-guard.sh | `fml hook pretool` covers project edits, contract, Git, publishing and steering, `fml allow-edit PATH` is an operator exception; `fml security [--json]` reports `STRICT_UNAVAILABLE` for all harnesses, `fml --strict` exits 2, and shipped hooks report missing `fml`, `python3` or malformed payloads explicitly | Lite | Pretool, test_security.py, [PR4 T9 matrix](TESTS.md#permission-boundary-pr4-t9a-t9h) |
 | Identify project and machine | project-management, docs/orca-backend.md Setup | `orca status --json`, `orca repo add --path DIR`, `orca project setups --project ID` and captain.md | Both | CLI, S/placement-and-remote |
 | Create or retire project | project-management Add, Create, Remove | `orca project setup-clone --project ID --host local --url URL --destination DIR`, `orca repo hide --repo path:DIR` or `orca project setup-delete --setup ID` with explicit consent | Both | setup-delete removes registration, hide changes view only |
 | Scope, delivery default, diagnosis | A7, diagnostic-reasoning | `firstmate-lite/references/dispatch.md` selects scout or ship, mode and evidence per request | Lite | test_parity.py covers remote defaults, conditional modes and yolo off |
@@ -83,5 +83,5 @@ Use [TESTS.md](TESTS.md) for observed delivery and harness behavior.
   Recommend opt-in per channel.
 
 These choices do not block the local two-supervisor verification.
-The hooks cover ordinary tool calls in the trusted home.
+The hooks cover ordinary tool calls in the trusted home as a mistake guard (`STRICT_UNAVAILABLE` across all harnesses; see `fml security` and [TESTS.md](TESTS.md#permission-boundary-pr4-t9a-t9h)).
 They do not sandbox a worker, parse arbitrary programs, prove a natural-language authorization or certify the semantic completeness of a report.

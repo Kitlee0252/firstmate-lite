@@ -482,7 +482,7 @@ def edit_allowed(path, cwd):
 
 
 def check_edit_tool(tool, inp, cwd):
-    path = inp.get("file_path") or inp.get("notebook_path") or ""
+    path = _hook_str(inp, "file_path") or _hook_str(inp, "notebook_path")
     if path and not edit_allowed(path, cwd):
         deny(f"hard rule 1: the supervisor edits only its own data/ and state/ ({tool} on {path} refused). "
              "Dispatch an Orca worker for project or contract changes; the captain can authorise one exact path with `fml allow-edit`.")
@@ -1269,31 +1269,63 @@ def check_bash(cmd, cwd, inv=None):
             deny("hard rule 1: in-place edit of a project file.")
 
 
+class _MalformedHookPayload(ValueError):
+    pass
+
+
+def _hook_dict(obj, key):
+    val = obj.get(key)
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise _MalformedHookPayload(key)
+    return val
+
+
+def _hook_str(obj, key):
+    val = obj.get(key)
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        raise _MalformedHookPayload(key)
+    return val
+
+
 def agy_pretool(payload):
-    call = payload.get("toolCall") or {}
-    tool = call.get("name") or payload.get("tool_name") or payload.get("toolName")
-    args = call.get("args") or {}
+    call = _hook_dict(payload, "toolCall")
+    tool = _hook_str(call, "name") or _hook_str(payload, "tool_name") or _hook_str(payload, "toolName")
+    args = _hook_dict(call, "args")
     if tool in ("invoke_subagent", "define_subagent"):
         deny("Dispatch an Orca worker instead of a native subagent.")
     if not tool or tool in ("run_command", "bash", "Bash"):
-        command = (args.get("CommandLine") or args.get("command")
-                   or (payload.get("toolInput") or {}).get("command")
-                   or (payload.get("tool_input") or {}).get("command"))
-        if isinstance(command, str) and command:
-            check_bash(command, args.get("Cwd") or payload.get("cwd") or os.getcwd())
+        command = (_hook_str(args, "CommandLine") or _hook_str(args, "command")
+                   or _hook_str(_hook_dict(payload, "toolInput"), "command")
+                   or _hook_str(_hook_dict(payload, "tool_input"), "command"))
+        if command:
+            cwd = _hook_str(args, "Cwd") or _hook_str(payload, "cwd") or os.getcwd()
+            check_bash(command, cwd)
 
 
 def pretool(payload):
-    tool, inp = payload.get("tool_name", ""), payload.get("tool_input") or {}
-    cwd = payload.get("cwd") or os.getcwd()
+    tool, inp = _hook_str(payload, "tool_name"), _hook_dict(payload, "tool_input")
+    cwd = _hook_str(payload, "cwd") or os.getcwd()
     if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
         check_edit_tool(tool, inp, cwd)
     elif tool == "apply_patch":  # Codex's edit tool carries the patch text
-        for f in re.findall(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$", str(inp.get("command", "")), re.M):
+        for f in re.findall(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$", _hook_str(inp, "command"), re.M):
             check_edit_tool(tool, {"file_path": f.strip()}, cwd)
-    elif tool == "Bash" or (tool in ("shell", "local_shell") and inp.get("command")):
-        c = inp.get("command", "")
-        check_bash(" ".join(c) if isinstance(c, list) else c, cwd)
+    elif tool in ("Bash", "shell", "local_shell"):
+        c = inp.get("command")
+        if c is None:
+            return
+        if isinstance(c, list):
+            if not all(isinstance(x, str) for x in c):
+                raise _MalformedHookPayload("command")
+            c = " ".join(c)
+        elif not isinstance(c, str):
+            raise _MalformedHookPayload("command")
+        if c:
+            check_bash(c, cwd)
 
 
 # ------------------------------------------------------------ record keeping
@@ -1453,8 +1485,8 @@ def backlog_context():
 
 def posttool(payload):
     """Fallback protection (retained until live Orca recovery is proven): record unlinked worker-starts."""
-    inp = payload.get("tool_input") or {}
-    cmd = inp.get("command", "") if isinstance(inp.get("command", ""), str) else ""
+    inp = _hook_dict(payload, "tool_input")
+    cmd = _hook_str(inp, "command")
     if "orchestration" not in cmd or "worker-start" not in cmd or not holds_lock():
         return
     resp = json.dumps(payload.get("tool_response", ""))  # real output is `dispatchId=ctx_.. taskId=..`; --json output is JSON
@@ -1839,8 +1871,40 @@ def watch(binding):
                 WATCH.unlink()
 
 
+# ------------------------------------------------------------ permission boundary
+# Ordinary mode is a mistake guard (hooks + this file), not a sandbox against a hostile agent.
+# Strict mode is claimed only for a harness/OS pair that passed every PR4 negative test; none has.
+# Evidence: docs/TESTS.md "Permission boundary". Same-owner chmod is never counted as isolation.
+SECURITY = {
+    "claude": "PreToolUse guard and read-only additionalDirectories; native sandbox and Edit/Write/MultiEdit/Bash "
+              "negative tests need live model turns (UNTESTED)",
+    "codex": "macOS `codex sandbox -P` blocks shell, subprocess and symlink writes on canaries "
+             "(tests/probe_codex_seatbelt.py), but apply_patch and approval routing are UNTESTED and Orca IPC is "
+             "denied inside the profile; Linux sandbox UNTESTED",
+    "agy": "PreToolUse guard; live SessionStart lock, PreToolUse and Stop not verified, no native file boundary",
+    "gemini": "launcher lock only; no project hooks",
+}
+
+
+def security_command(args):
+    if args and args[0] == "status":
+        args = args[1:]
+    if args not in ([], ["--json"]):
+        sys.stderr.write("usage: fml security [status] [--json]\n")
+        sys.exit(64)
+    rows = {h: {"mode": "ordinary", "strict": "STRICT_UNAVAILABLE", "evidence": why} for h, why in SECURITY.items()}
+    if args:
+        print(json.dumps({"strict_available": False, "harnesses": rows}, indent=2))
+        return
+    print("ordinary mode: hooks and the guard prevent mistakes; not a sandbox against a hostile agent")
+    for h, row in rows.items():
+        print(f"- {h}: {row['strict']} ({row['evidence']})")
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "security":
+        return security_command(argv[2:])
     if cmd == "holds-lock":
         sys.exit(0 if holds_lock() else 1)
     if cmd == "owner-alive":
@@ -1930,23 +1994,30 @@ def main(argv):
             return
         try:
             payload = json.loads(sys.stdin.read() or "{}")
+            if not isinstance(payload, dict):
+                raise ValueError("hook payload must be a JSON object")
         except ValueError:
-            return  # malformed transport fails open, like Firstmate's hooks
-        if ev == "pretool":
-            if agy:
-                agy_pretool(payload)
-            else:
-                pretool(payload)
-        elif ev == "posttool":
-            posttool(payload)
-        elif ev == "userprompt":
-            return  # retired: captain-log.md is no longer written; keep no-op for older hook configs
-        elif ev in ("sessionstart", "stop"):
-            # The two SessionStart commands may run in either order.
-            if ev == "sessionstart" and not holds_lock():
-                session_start()
-            if holds_lock():
-                ensure()
+            sys.stderr.write(f"fml guard: malformed {ev} hook payload; check skipped\n")
+            return  # malformed transport fails open, like Firstmate's hooks, but never silently
+        try:
+            if ev == "pretool":
+                if agy:
+                    agy_pretool(payload)
+                else:
+                    pretool(payload)
+            elif ev == "posttool":
+                posttool(payload)
+            elif ev == "userprompt":
+                return  # retired: captain-log.md is no longer written; keep no-op for older hook configs
+            elif ev in ("sessionstart", "stop"):
+                # The two SessionStart commands may run in either order.
+                if ev == "sessionstart" and not holds_lock():
+                    session_start()
+                if holds_lock():
+                    ensure()
+        except _MalformedHookPayload:
+            sys.stderr.write(f"fml guard: malformed {ev} hook payload; check skipped\n")
+            return
         return
     sys.stderr.write(__doc__ or "")
     sys.exit(64)

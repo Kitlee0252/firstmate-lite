@@ -56,9 +56,17 @@ New locks bind the kernel process start identity across launcher exec.
 A live legacy lock is read-only until restart.
 Stop hooks never release it.
 Use operator-only `fml lock release` or `--force` only after independently ruling out another writer.
-For rollback, stop the session, back up private files, verify the owner has exited, reinstall the previous revision and check the managed-file warnings before restarting.
+For rollback, stop the session, back up private files, verify the owner has exited, reinstall the previous revision and check the managed-file warnings before restarting. No separate layout migration or privileged helper is installed.
 If you ran `fml migrate --apply`, roll back the data layout with `fml migrate --rollback` (pass `--backup DIR` for a specific snapshot; refuses to overwrite post-migration edits unless `--force` is given). The same `--dry-run`, `--apply` and `--rollback` workflow supports `--backlog` (`fml migrate --backlog --dry-run|--apply|--rollback`) to strip legacy `auto-recorded` mirror boilerplate from `data/backlog.md` while keeping all Run/Task/Dispatch/review/held links intact.
 Preserve worktrees, reports and all Orca execution state.
+
+## Threat model and permission boundary
+
+Ordinary mode is a trusted-user mistake guard (model instructions + project hooks + `bin/fml-guard.py`), not a security sandbox against a hostile agent.
+Run `fml security [--json]` to inspect the current per-harness boundary.
+All four harnesses (`claude`, `codex`, `agy`, `gemini`) currently report `STRICT_UNAVAILABLE`; `fml --strict` exits with code 2 and never silently degrades to ordinary mode.
+Same-owner `chmod` is never counted as isolation, and shell-write checks stay enabled in `bin/fml-guard.py` until an OS/harness boundary passes every negative test in [TESTS.md](docs/TESTS.md#permission-boundary-pr4-t9a-t9h).
+Shipped hooks report a missing `fml`, missing `python3` or malformed hook payload explicitly instead of swallowing the failure silently.
 
 ## Home layout, three-tier memory and rule closure
 
